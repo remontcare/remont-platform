@@ -69,10 +69,20 @@ export class WhatsappService {
   private readonly logger = new Logger(WhatsappService.name);
   constructor(private prisma: PrismaService) {}
 
+  /**
+   * Login OTP through the MSG91 flow template. The approved template carries the code in
+   * ##remontloginotp## (name overridable with MSG91_OTP_VAR); `otp` and the full `message`
+   * text are sent too so older templates keep working. The code is masked in WhatsappLog.
+   */
   async sendOtp(phone: string, otp: string) {
     const lang = await this.getLang(phone);
     const body = this.render('OTP', lang, { otp });
-    return this.send(phone, body, WhatsappMessageType.OTP);
+    const templateId = process.env.MSG91_OTP_TEMPLATE_ID || process.env.MSG91_TEMPLATE_ID;
+    const varName = (process.env.MSG91_OTP_VAR || 'remontloginotp').trim();
+    return this.send(phone, body, WhatsappMessageType.OTP, {}, {
+      redact: otp,
+      ...(templateId ? { template: { id: templateId, vars: { message: body, otp, [varName]: otp } } } : {}),
+    });
   }
 
   async sendJobAssigned(vendorUserId: string, order: any) {
