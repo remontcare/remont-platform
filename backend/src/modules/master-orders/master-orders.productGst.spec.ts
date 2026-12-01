@@ -12,6 +12,8 @@ const PRODUCTS: Record<string, any> = {
   'excl-product': { id: 'excl-product', categoryId: 'cat-1', vendorId: 'seller-a', price: 1000, hsnSac: 'HSN-EXCL', gstOverridePercent: null, gstInclusive: null, isActive: true },
   // 18%-taxed, price INCLUSIVE of GST — ₹1,180 already contains ₹1,000 taxable + ₹180 GST.
   'incl-product': { id: 'incl-product', categoryId: 'cat-1', vendorId: 'seller-a', price: 1180, hsnSac: 'HSN-INCL', gstOverridePercent: null, gstInclusive: null, isActive: true },
+  // Quantity limits: an admin order limit of 5, and a cheap item priced 299.99 (float trap).
+  'limited': { id: 'limited', name: 'Tap', categoryId: 'cat-1', vendorId: 'seller-a', price: 299.99, hsnSac: 'HSN-EXCL', gstOverridePercent: null, gstInclusive: null, isActive: true, stock: 100, maxOrderQuantity: 5 },
 };
 
 const TAX_CONFIG_ROWS = [
@@ -106,5 +108,38 @@ describe('MasterOrdersService.checkout — Phase 8 GST resolution', () => {
     expect(Number(order.totalAmount)).toBe(1000 + 120 + 1180); // 2300
     expect(Number(order.productsTaxableAmount)).toBe(2000); // 1000 (exclusive) + 1000 (inclusive back-derived)
     expect(order.items.create).toHaveLength(2);
+  });
+});
+
+describe('MasterOrdersService.checkout — product quantity rules', () => {
+  it('products are whole numbers only (a measurement-style 2.5 is refused)', async () => {
+    const { svc, createdOrders } = makeService(['excl-product']);
+    await expect(svc.checkout(baseDto([{ productId: 'excl-product', quantity: 2.5 }]), opts)).rejects.toThrow('whole number');
+    expect(createdOrders).toHaveLength(0);
+  });
+
+  it('the admin order limit is enforced, and 1,000+ units are refused unless allowed', async () => {
+    const limited = makeService(['limited']);
+    await expect(limited.svc.checkout(baseDto([{ productId: 'limited', quantity: 6 }]), opts)).rejects.toThrow('at most 5 of Tap');
+    const big = makeService(['excl-product']);
+    await expect(big.svc.checkout(baseDto([{ productId: 'excl-product', quantity: 1000 }]), opts)).rejects.toThrow('at most 999');
+  });
+
+  it('within the limit the line total is paise-exact (3 × ₹299.99 = ₹899.97)', async () => {
+    const { svc, createdOrders } = makeService(['limited']);
+    await svc.checkout(baseDto([{ productId: 'limited', quantity: 3 }]), opts);
+    expect(createdOrders[0].items.create[0]).toMatchObject({ quantity: 3, totalPrice: 899.97 });
+  });
+
+  it('more than the stock is refused by the atomic stock reservation', async () => {
+    const { svc, prisma, createdOrders } = makeService(['limited']);
+    const run = prisma.$transaction.getMockImplementation();
+    prisma.$transaction.mockImplementation((fn: any) => run((tx: any) => {
+      tx.product.updateMany = jest.fn().mockResolvedValue({ count: 0 }); // stock < requested
+      tx.product.findUnique = jest.fn().mockResolvedValue({ name: 'Tap', stock: 2 });
+      return fn(tx);
+    }));
+    await expect(svc.checkout(baseDto([{ productId: 'limited', quantity: 4 }]), opts)).rejects.toThrow('Insufficient stock for Tap (available: 2, requested: 4)');
+    expect(createdOrders).toHaveLength(0);
   });
 });

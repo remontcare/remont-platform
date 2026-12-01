@@ -76,3 +76,20 @@ describe('In-house job (DIRECT_PROJECT) — same GST source as checkout', () => 
     expect(Number(d.customerCgst) + Number(d.customerSgst)).toBe(30.36);
   });
 });
+
+describe('In-house job — measurement line (5000 sq. ft.)', () => {
+  it('bills the measured amount × rate with the unit, matching what checkout charged', async () => {
+    const { svc, prisma } = makeService();
+    prisma.order.findUnique.mockResolvedValue(baseOrder({
+      billingTransactionType: 'DIRECT_PROJECT', vendor: { userId: 'v', staffType: 'IN_HOUSE', gstin: null },
+      serviceAmount: 125000, gstAmount: 22500, totalAmount: 147500,
+      serviceItems: [{ quantity: 1, measuredQuantity: '5000.000', unitType: 'sqft', unitPrice: 25, totalPrice: 125000,
+        service: { name: 'Terrace waterproofing', hsnSac: null, gstOverridePercent: null, unit: 'per sqft' } }],
+    }));
+    await svc.generateForOrder('o1');
+    const d = created(prisma);
+    const line = d.lineItemsSnapshot.customer[0];
+    expect(line).toMatchObject({ description: 'Terrace waterproofing (per Sq. Ft.)', qty: 5000, unit: 'Sq. Ft.', rate: 25, taxableValue: 125000 });
+    expect(Number(d.customerTotal)).toBe(147500);
+  });
+});

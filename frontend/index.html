@@ -7397,6 +7397,14 @@ window.RemontMedia = (function () {
 </script>
 
 <script>
+  // Measurement services (e.g. waterproofing per sq. ft.) keep the amount the customer typed in
+  // the app in item.measure; item.qty stays a whole-number count. The server prices
+  // rate × measure and validates it — these only make the website show and send the same amount.
+  function cartUnits(i) { var m = Number(i && i.measure); return i && i.type === 'service' && m > 0 ? m : ((i && i.qty) || 1); }
+  function cartUnitsText(i) { var m = Number(i && i.measure); return i && i.type === 'service' && m > 0 ? m.toLocaleString('en-IN') + (i.unitLabel ? ' ' + i.unitLabel : '') : String((i && i.qty) || 1); }
+  function cartIsMeasured(i) { return !!(i && i.type === 'service' && Number(i.measure) > 0); }
+</script>
+<script>
   // ═══════════════════════════════════════════════════════════════════════════
   // BACKEND API CONNECTION
   // Dev:  window.location.hostname === 'localhost' → calls http://localhost:3001
@@ -8139,11 +8147,11 @@ window.RemontMedia = (function () {
     var subtotal = 0;
     var rows = cart.map(function(item) {
       var price = parseFloat(String(item.price).replace(/[^0-9.]/g, '')) || 0;
-      var qty = item.qty || 1;
-      var lineTotal = price * qty;
+      var qty = cartUnits(item);
+      var lineTotal = Math.round(price * qty * 100) / 100;
       subtotal += lineTotal;
       return '<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0">' +
-        '<span>' + escHtml(item.name) + (qty > 1 ? ' × ' + qty : '') + '</span>' +
+        '<span>' + escHtml(item.name) + (qty > 1 || cartIsMeasured(item) ? ' × ' + cartUnitsText(item) : '') + '</span>' +
         '<span>₹' + lineTotal.toLocaleString('en-IN') + '</span></div>';
     }).join('');
 
@@ -9419,13 +9427,116 @@ window.RemontMedia = (function () {
   function addToCart(item) {
     var c = JSON.parse(localStorage.getItem('remont_cart') || '[]');
     var existing = c.find(function(x){ return x.id === item.id; });
+    // A measured line (5000 sq. ft.) is changed in the quantity box, never by adding 1 more.
+    if (existing && cartIsMeasured(existing)) { openMeasureDialog(existing.id); return; }
     if (existing) { existing.qty = (existing.qty || 1) + (Number(item.qty) > 0 ? Number(item.qty) : 1); }
     else { c.push(Object.assign({ qty: 1 }, item)); }
     localStorage.setItem('remont_cart', JSON.stringify(c));
     cart = c;
     updateCartBadge();
     showCartToast(item.name);
+    if (item.type === 'service' && !existing) _checkMeasuredService(item.id);
   }
+
+  // ── Measurement services (waterproofing per sq. ft., pipeline per meter …) ─────────────
+  // The add above stays instant (Book-now flows rely on it). If the service is measurement-priced
+  // (quantityConfig from GET /services/:id, set by admin), the line gets its minimum amount and the
+  // quantity box opens so the customer types the real one (e.g. 5000). The server re-validates and
+  // re-prices every amount at checkout; this only collects it.
+  var _svcQtyCache = {};
+  function _svcQtyConfig(id) {
+    if (!id || /^svc-/.test(id)) return Promise.resolve(null); // built-in demo cards, not real services
+    if (Object.prototype.hasOwnProperty.call(_svcQtyCache, id)) return Promise.resolve(_svcQtyCache[id]);
+    return fetch(API_BASE + '/api/v1/services/' + encodeURIComponent(id))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { var d = j && (j.data || j); var q = (d && d.quantityConfig) || null; _svcQtyCache[id] = q; return q; })
+      .catch(function () { return null; });
+  }
+  function _checkMeasuredService(id) {
+    _svcQtyConfig(id).then(function (q) {
+      if (!q || q.mode !== 'MEASUREMENT') return;
+      _setCartMeasure(id, q, Math.max(Number(q.defaultQuantity) || 0, Number(q.minQuantity) || 1));
+      openMeasureDialog(id);
+    });
+  }
+  function _setCartMeasure(id, q, amount) {
+    var c = JSON.parse(localStorage.getItem('remont_cart') || '[]');
+    var line = c.find(function (x) { return x.id === id; });
+    if (!line) return;
+    line.qty = 1;
+    line.measure = amount;
+    if (q.unitType) line.unitType = q.unitType;
+    if (q.unitLabel) line.unitLabel = q.unitLabel;
+    line.qMin = Number(q.minQuantity) || 1;
+    if (q.maxQuantity != null) line.qMax = Number(q.maxQuantity);
+    line.qPrec = Number(q.decimalPrecision) || 0;
+    localStorage.setItem('remont_cart', JSON.stringify(c));
+    cart = c;
+    updateCartBadge();
+    if (typeof renderCartDrawer === 'function') renderCartDrawer();
+  }
+  // Same rules as validateServiceQuantity() on the server. Returns an error message or ''.
+  function _measureError(q, v) {
+    var unit = q.unitLabel ? ' ' + q.unitLabel : '';
+    if (!isFinite(v) || isNaN(v)) return 'Enter a quantity';
+    if (v <= 0) return 'Quantity must be more than zero';
+    var prec = Number(q.decimalPrecision) || 0, scaled = v * Math.pow(10, prec);
+    if (Math.abs(scaled - Math.round(scaled)) > 1e-6) return prec ? 'Use at most ' + prec + ' decimal places' : 'Enter a whole number' + unit;
+    var min = Number(q.minQuantity) || 1, max = Math.min(q.maxQuantity != null ? Number(q.maxQuantity) : 1e6, 1e6);
+    if (v < min) return 'Minimum is ' + min.toLocaleString('en-IN') + unit;
+    if (v > max) return 'Maximum is ' + max.toLocaleString('en-IN') + unit;
+    return '';
+  }
+  function openMeasureDialog(id) {
+    var c = JSON.parse(localStorage.getItem('remont_cart') || '[]');
+    var line = c.find(function (x) { return x.id === id; });
+    if (!line) return;
+    _svcQtyConfig(id).then(function (cfg) {
+      var q = cfg || { minQuantity: line.qMin || 1, maxQuantity: line.qMax, decimalPrecision: line.qPrec || 0, unitLabel: line.unitLabel, unitType: line.unitType };
+      var rate = parseFloat(String(line.price).replace(/[^0-9.]/g, '')) || 0;
+      var prev = document.getElementById('rm-measure'); if (prev) prev.remove();
+      var wrap = document.createElement('div');
+      wrap.id = 'rm-measure';
+      wrap.setAttribute('role', 'dialog');
+      wrap.setAttribute('aria-modal', 'true');
+      wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:100000;display:flex;align-items:flex-end;justify-content:center';
+      wrap.innerHTML =
+        '<div style="background:#fff;width:100%;max-width:440px;border-radius:16px 16px 0 0;padding:18px 18px 22px;font-family:inherit">' +
+          '<div style="font-size:17px;font-weight:700;color:#0f172a">' + escHtml(line.name || 'Quantity') + '</div>' +
+          '<div style="font-size:13px;color:#64748b;margin-top:2px">₹' + rate.toLocaleString('en-IN') + ' per ' + escHtml(q.unitLabel || 'unit') + '</div>' +
+          '<label for="rm-measure-in" style="display:block;font-size:14px;font-weight:600;margin:14px 0 6px;color:#0f172a">Quantity</label>' +
+          '<div style="display:flex;gap:8px">' +
+            '<input id="rm-measure-in" type="number" inputmode="decimal" min="0" step="any" value="' + (Number(line.measure) > 0 ? Number(line.measure) : '') + '" style="flex:1;font-size:20px;font-weight:700;padding:10px 12px;border:1px solid #e4e7ec;border-radius:8px">' +
+            '<span style="display:flex;align-items:center;padding:0 14px;border-radius:8px;background:#eef4ff;color:#1d4ed8;font-weight:700;border:1px solid #c7d7fe">' + escHtml(q.unitLabel || 'units') + '</span>' +
+          '</div>' +
+          '<div id="rm-measure-err" style="font-size:13px;margin-top:6px;color:#64748b"></div>' +
+          '<div style="display:flex;justify-content:space-between;margin-top:12px;padding:10px 12px;background:#f5f7fa;border-radius:10px;font-size:14px"><span id="rm-measure-calc"></span><b id="rm-measure-total"></b></div>' +
+          '<div style="font-size:12px;color:#64748b;margin-top:4px">+ GST. Final price is confirmed at checkout.</div>' +
+          '<button id="rm-measure-save" style="width:100%;margin-top:14px;padding:12px;border:0;border-radius:8px;background:#1d4ed8;color:#fff;font-weight:700;font-size:15px;cursor:pointer">Done</button>' +
+          '<button id="rm-measure-cancel" style="width:100%;margin-top:6px;padding:10px;border:0;background:none;color:#1d4ed8;font-weight:600;cursor:pointer">Cancel</button>' +
+        '</div>';
+      document.body.appendChild(wrap);
+      var input = wrap.querySelector('#rm-measure-in'), err = wrap.querySelector('#rm-measure-err'), save = wrap.querySelector('#rm-measure-save');
+      var limits = 'Min ' + (Number(q.minQuantity) || 1).toLocaleString('en-IN') + (q.maxQuantity != null ? ' · Max ' + Number(q.maxQuantity).toLocaleString('en-IN') : '') + ' ' + (q.unitLabel || '');
+      function refresh() {
+        var v = parseFloat(input.value), e = input.value.trim() === '' ? 'Enter a quantity' : _measureError(q, v);
+        err.textContent = e || limits; err.style.color = e ? '#b42318' : '#64748b';
+        save.disabled = !!e; save.style.opacity = e ? '.5' : '1';
+        // Same paise-exact rule as the server: (paise × thousandths) rounded once.
+        var total = e ? null : Math.round(Math.round(rate * 100) * Math.round(v * 1000) / 1000) / 100;
+        wrap.querySelector('#rm-measure-calc').textContent = e ? '' : '₹' + rate.toLocaleString('en-IN') + ' × ' + v.toLocaleString('en-IN') + ' ' + (q.unitLabel || '');
+        wrap.querySelector('#rm-measure-total').textContent = total == null ? '—' : '₹' + total.toLocaleString('en-IN');
+        return e ? null : v;
+      }
+      input.addEventListener('input', refresh);
+      save.addEventListener('click', function () { var v = refresh(); if (v == null) return; _setCartMeasure(id, q, v); wrap.remove(); });
+      wrap.querySelector('#rm-measure-cancel').addEventListener('click', function () { wrap.remove(); });
+      wrap.addEventListener('click', function (ev) { if (ev.target === wrap) wrap.remove(); });
+      refresh();
+      setTimeout(function () { input.focus(); input.select(); }, 50);
+    });
+  }
+  window.openMeasureDialog = openMeasureDialog;
 
   // "Added to cart · View cart" — every add-to-cart on the page goes through addToCart(), so
   // service cards, deals, All Products and suggestions all confirm the same way.
@@ -10769,8 +10880,8 @@ function renderCartDrawer() {
   // Render items grouped by order
   cart.forEach(function(item, idx) {
     var priceNum = parseFloat(String(item.price).replace(/[^0-9.]/g, '')) || 0;
-    var qty = item.qty || 1;
-    var lineTotal = priceNum * qty;
+    var qty = cartUnits(item);
+    var lineTotal = Math.round(priceNum * qty * 100) / 100;
     subtotal += lineTotal;
     var icon = item.type === 'service' ? '🔧' : '📦';
     var unitLabel = item.unit ? '<span style="font-size:10px;color:#9ca3af"> / ' + escHtml(item.unit) + '</span>' : '';
@@ -10780,11 +10891,14 @@ function renderCartDrawer() {
         '<div class="cart-item-name" title="' + escHtml(item.name) + '">' + escHtml(item.name) + '</div>' +
         (window.RemontCatalogVariants && window.RemontCatalogVariants.cartVariantLine(item) ? '<div class="cart-item-type">' + escHtml(window.RemontCatalogVariants.cartVariantLine(item)) + '</div>' : '') +
         '<div class="cart-item-type">' + (item.type === 'service' ? 'Service' : 'Product') + (item.categoryKey ? ' · ' + escHtml(item.categoryKey.replace(/_/g,' ').toLowerCase()) : '') + '</div>' +
-        '<div class="cart-item-price">₹' + priceNum.toLocaleString('en-IN') + unitLabel + ' <span style="font-size:11px;color:#9ca3af;font-weight:400">× ' + qty + ' = ₹' + lineTotal.toLocaleString('en-IN') + '</span></div>' +
+        '<div class="cart-item-price">₹' + priceNum.toLocaleString('en-IN') + unitLabel + ' <span style="font-size:11px;color:#9ca3af;font-weight:400">× ' + escHtml(cartUnitsText(item)) + ' = ₹' + lineTotal.toLocaleString('en-IN') + '</span></div>' +
         '<div class="cart-qty-row">' +
-          '<button class="qty-btn" onclick="cartQty(' + idx + ',-1)">−</button>' +
-          '<span class="qty-val">' + qty + '</span>' +
-          '<button class="qty-btn" onclick="cartQty(' + idx + ',1)">+</button>' +
+          (cartIsMeasured(item)
+            ? '<span class="qty-val" style="min-width:auto">' + escHtml(cartUnitsText(item)) + '</span>' +
+              '<button class="qty-btn" style="width:auto;padding:0 10px;font-size:13px" onclick="openMeasureDialog(' + escHtml(JSON.stringify(String(item.id))) + ')">Edit</button>'
+            : '<button class="qty-btn" onclick="cartQty(' + idx + ',-1)">−</button>' +
+              '<span class="qty-val">' + qty + '</span>' +
+              '<button class="qty-btn" onclick="cartQty(' + idx + ',1)">+</button>') +
           '<button class="cart-remove" onclick="cartRemove(' + idx + ')">✕ Remove</button>' +
         '</div>' +
       '</div>' +
@@ -10799,7 +10913,7 @@ function renderCartDrawer() {
       groups.map(function(g) {
         var isProducts = g[0] && g[0].type !== 'service';
         var label = isProducts ? '🛍️ Products' : '🔧 ' + (g[0].categoryKey || 'Service').replace(/_/g,' ');
-        var groupTotal = g.reduce(function(s,x){ return s + (parseFloat(String(x.price).replace(/[^0-9.]/g,''))||0)*(x.qty||1); }, 0);
+        var groupTotal = g.reduce(function(s,x){ return s + (parseFloat(String(x.price).replace(/[^0-9.]/g,''))||0)*cartUnits(x); }, 0);
         return '<span style="display:block;margin-top:4px">' + label + ' — ₹' + groupTotal.toLocaleString('en-IN') + '</span>';
       }).join('') +
     '</div>';
@@ -11886,12 +12000,12 @@ function _coShowQuoteError() {
 function _coRenderItems(cart) {
   var html = '';
   cart.forEach(function(item) {
-    var qty = item.qty || 1;
-    var lineTotal = (item.price || 0) * qty;
+    var qty = cartUnits(item);
+    var lineTotal = Math.round((item.price || 0) * qty * 100) / 100;
     html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;padding:10px 0;border-bottom:1px solid #f3f4f6">' +
       '<div><div style="font-size:14px;font-weight:500;color:#111">' + escHtml(item.name) + '</div>' +
       (window.RemontCatalogVariants && window.RemontCatalogVariants.cartVariantLine(item) ? '<div style="font-size:12px;color:#6b7280;margin-top:2px">' + escHtml(window.RemontCatalogVariants.cartVariantLine(item)) + '</div>' : '') +
-      '<div style="font-size:12px;color:#6b7280;margin-top:2px">Qty: ' + qty + ' × ₹' + Number(item.price||0).toLocaleString('en-IN') + '</div></div>' +
+      '<div style="font-size:12px;color:#6b7280;margin-top:2px">Qty: ' + escHtml(cartUnitsText(item)) + ' × ₹' + Number(item.price||0).toLocaleString('en-IN') + '</div></div>' +
       '<div style="font-size:14px;font-weight:600;color:#374151">₹' + lineTotal.toLocaleString('en-IN') + '</div></div>';
   });
   document.getElementById('co-items').innerHTML = html;
@@ -11916,7 +12030,7 @@ function _coQuoteBody() {
   var savedLoc = (typeof LocationService !== 'undefined') ? LocationService.get() : null;
   return {
     items: cart.map(function(i) {
-      return i.type === 'service' ? { type: 'SERVICE', serviceId: i.id, quantity: i.qty || 1 } : { type: 'PRODUCT', productId: i.id, quantity: i.qty || 1 };
+      return i.type === 'service' ? { type: 'SERVICE', serviceId: i.id, quantity: cartUnits(i) } : { type: 'PRODUCT', productId: i.id, quantity: i.qty || 1 };
     }),
     city: chosenCity() || undefined,
     couponCode: _coCoupon ? _coCoupon.code : undefined,
@@ -11998,7 +12112,7 @@ function _coScheduleQuote(key) {
 function recalcTotals() {
   var cart = JSON.parse(localStorage.getItem('remont_cart') || '[]');
   var subtotal = 0;
-  cart.forEach(function(item) { subtotal += (item.price || 0) * (item.qty || 1); });
+  cart.forEach(function(item) { subtotal += (item.price || 0) * cartUnits(item); });
 
   // Bundle offer preview — MasterOrdersService.checkout() applies this automatically
   // whenever the cart mixes a service with a product, on the SERVICE amount only. Client-
@@ -12006,7 +12120,7 @@ function recalcTotals() {
   // at checkout is what actually gets charged.
   var serviceSubtotal = 0, hasService = false, hasProduct = false;
   cart.forEach(function(item) {
-    var lineTotal = (item.price || 0) * (item.qty || 1);
+    var lineTotal = (item.price || 0) * cartUnits(item);
     if (item.type === 'service') { serviceSubtotal += lineTotal; hasService = true; }
     else { hasProduct = true; }
   });
@@ -12158,7 +12272,7 @@ function applyCoupon() {
 
   var cart = JSON.parse(localStorage.getItem('remont_cart') || '[]');
   var subtotal = 0;
-  cart.forEach(function(item) { subtotal += (item.price || 0) * (item.qty || 1); });
+  cart.forEach(function(item) { subtotal += (item.price || 0) * cartUnits(item); });
 
   var phoneRaw = document.getElementById('co-phone').value.replace(/\D/g,'');
   var phone = phoneRaw.length >= 10 ? ('+91' + phoneRaw) : undefined;
@@ -12338,7 +12452,7 @@ function submitCheckoutOrder() {
   // product seller, all linked under a single Master Order the customer sees as one order.
   var items = cart.map(function(i){
     return i.type === 'service'
-      ? { type: 'SERVICE', serviceId: i.id, quantity: i.qty || 1 }
+      ? { type: 'SERVICE', serviceId: i.id, quantity: cartUnits(i) }
       : { type: 'PRODUCT', productId: i.id, quantity: i.qty || 1 };
   });
 

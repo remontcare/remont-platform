@@ -24,7 +24,7 @@ const OFFER_ORDER_SELECT = {
 } as const;
 // Same booked-lines view for an assigned job (list/detail/accept) — names, quantities and the
 // customer's chosen options only (e.g. Size: 2BHK), no line prices.
-const PARTNER_JOB_LINES = { select: { itemName: true, quantity: true, variantOptions: true, service: { select: { name: true } } } } as const;
+const PARTNER_JOB_LINES = { select: { itemName: true, quantity: true, measuredQuantity: true, unitType: true, variantOptions: true, service: { select: { name: true } } } } as const;
 import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
 import { PartnerRegistrationService, PartnerRegistrationModule } from '../partner-registration/partner-registration.module';
 import { PartnerLedgerService, PartnerLedgerModule } from '../partner-ledger/partner-ledger.module';

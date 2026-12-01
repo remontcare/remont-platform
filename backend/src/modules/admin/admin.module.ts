@@ -12,6 +12,8 @@ import { IsString, IsPhoneNumber, IsOptional } from 'class-validator';
 import { UserRole, VendorStatus, OrderStatus, DeleteTargetType, SettlementMode, MediaEntityType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, JwtPayload, slugify, logAudit, writeOrderTimeline, resolveCommission, resolveServiceRule, type ServiceRuleTypeValue, priceServiceBooking, resolveProductFee, haversineKm, isValidIndiaCoords, isVendorLocationEligible, boundingBoxForRadius, MAX_DISPATCH_RADIUS_KM, normalizeSkillKey, NOT_FROZEN_MEMBER_FILTER, resolveBillingTransactionType, ARRIVAL_RESET_DATA, releaseUnpaidOrderWallet, releaseProductStock, vendorAllowedForOrder, priceServiceBookingSnapshot, orderFieldsFromSnapshot, resolveServicePricingParams, computeServicePricing, resolveBookingMinimumCharge, applyBookingMinimum, pricingEngineEnabled, PRICING_ENGINE_SETTING, EXTRA_WORK_ITEM_PUBLIC_SELECT } from '../../common';
+import { assertQuantitySettings, assertProductQuantitySettings } from '../../common/quantity';
+import { anonymizeCustomer } from '../../common/account-deletion';
 import { ProductLedgerService, ProductLedgerModule } from '../product-ledger/product-ledger.module';
 import { parseAiJson } from '../ai-agent/openai-client';
 import { AiBudgetRefusedError, AiLimitsModule, AiLimitsService, completeWithinBudget } from '../ai-agent/ai-limits';
@@ -1374,6 +1376,7 @@ export class AdminService {
 
   async createCategory(data: any) {
     assertServiceModel(data);
+    assertQuantitySettings(data);
     assertNoNewInlineImages([data.logoUrl, data.imageUrl]);
     const slug = data.slug || slugify(data.name);
     const created = await this.prisma.serviceCategory.create({ data: { ...data, slug, seoKeywords: data.seoKeywords || [] } });
@@ -1385,6 +1388,7 @@ export class AdminService {
     const existing = await this.prisma.serviceCategory.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Category not found');
     assertServiceModel(data);
+    assertQuantitySettings(data);
     assertNoNewInlineImages([data.logoUrl, data.imageUrl], [existing.logoUrl, existing.imageUrl]);
     if (data.name && !data.slug) data.slug = slugify(data.name);
     const updated = await this.prisma.serviceCategory.update({ where: { id }, data });
@@ -1473,6 +1477,7 @@ export class AdminService {
   async createService(data: any) {
     const slug = slugify(data.name) + '-' + Date.now();
     const { cities, ...rest } = withoutVariantFields(data);
+    assertQuantitySettings(rest);
     assertNoNewInlineImages([rest.imageUrl, rest.images]);
     const created = await this.prisma.service.create({
       data: { ...rest, slug, requiredSkills: rest.requiredSkills || [], images: rest.images || [], seoKeywords: rest.seoKeywords || [] },
@@ -1486,6 +1491,7 @@ export class AdminService {
     const existing = await this.prisma.service.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Service not found');
     const { cities, ...rest } = withoutVariantFields(data);
+    assertQuantitySettings(rest);
     assertNoNewInlineImages([rest.imageUrl, rest.images], [existing.imageUrl, existing.images]);
     const updated = await this.prisma.service.update({ where: { id }, data: rest, include: { category: true, subCategory: true } });
     if (touchesAny(rest, ['imageUrl', 'images'])) await this.linkMedia(MediaEntityType.SERVICE, id, updated.imageUrl, updated.images);
@@ -1614,6 +1620,11 @@ export class AdminService {
   // ─── Delete Requests — regular admins request, SUPER_ADMIN approves ──────
 
   private async resolveDeleteTargetLabel(targetType: DeleteTargetType, targetId: string): Promise<string> {
+    if (targetType === DeleteTargetType.CUSTOMER) {
+      const u = await this.prisma.user.findUnique({ where: { id: targetId }, select: { name: true, phone: true, role: true } });
+      if (!u || u.role !== 'CUSTOMER') throw new NotFoundException('Customer not found');
+      return `${u.name} (${u.phone})`;
+    }
     if (targetType === DeleteTargetType.SERVICE_VENDOR) {
       const v = await this.prisma.serviceVendor.findUnique({ where: { id: targetId } });
       if (!v) throw new NotFoundException('Partner not found');
@@ -1630,6 +1641,8 @@ export class AdminService {
   }
 
   private async hardDeleteTarget(targetType: DeleteTargetType, targetId: string) {
+    // A customer's own "Delete my account": erase personal data, keep orders/invoices (GST records).
+    if (targetType === DeleteTargetType.CUSTOMER) return anonymizeCustomer(this.prisma, targetId);
     if (targetType === DeleteTargetType.SERVICE_VENDOR) return this.deleteServiceVendorDirect(targetId);
     if (targetType === DeleteTargetType.PRODUCT_VENDOR) return this.deleteProductVendorDirect(targetId);
     return this.deleteService(targetId);
@@ -1791,6 +1804,7 @@ export class AdminService {
     // cityIds isn't a Product column — it drives CityProduct rows via the products module's
     // syncCityCoverage (same helper the seller-facing create/update endpoints use).
     const { cityIds, ...productData } = withoutVariantFields(data);
+    assertProductQuantitySettings(productData);
     assertNoNewInlineImages(data.images);
     const product = await this.prisma.product.create({
       data: { ...productData, slug, sku, images: data.images || [], seoKeywords: data.seoKeywords || [], aiEnhancedImgs: [] },
@@ -1807,6 +1821,7 @@ export class AdminService {
     const existing = await this.prisma.product.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Product not found');
     const { cityIds, ...productData } = withoutVariantFields(data);
+    assertProductQuantitySettings(productData);
     assertNoNewInlineImages(data.images, existing.images);
     const updated = await this.prisma.product.update({ where: { id }, data: productData, include: { category: { select: { name: true } } } });
     if ((data.coverageType === 'SELECTED_CITIES' || data.coverageType === 'ZONES') && Array.isArray(cityIds)) {

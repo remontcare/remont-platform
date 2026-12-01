@@ -7,6 +7,7 @@ import { IsEmail, IsEnum, IsOptional, IsString, Length } from 'class-validator';
 import { Language, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, CurrentUser, JwtPayload, validateAddressInput } from '../../common';
+import { deletionBlocker } from '../../common/account-deletion';
 
 // ─── USERS ─────────────────────────────────────────────────────────────
 
@@ -137,11 +138,51 @@ export class UsersService {
   }
 }
 
+/**
+ * "Delete my account" (Google Play requirement): queues a CUSTOMER DeleteRequest for a SUPER_ADMIN
+ * (Admin → Delete Requests) and signs the account out everywhere. Approval erases the personal data
+ * (see common/account-deletion.ts); orders and invoices are kept as the law requires.
+ */
+@Injectable()
+export class AccountDeletionService {
+  constructor(private prisma: PrismaService) {}
+
+  async request(userId: string, reason?: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, name: true, phone: true } });
+    if (!user) throw new NotFoundException('Account not found');
+    if (user.role !== 'CUSTOMER') throw new ForbiddenException('Partner, seller and staff accounts are closed through Remont support.');
+    const pending = await this.prisma.deleteRequest.findFirst({ where: { targetType: 'CUSTOMER' as any, targetId: userId, status: 'PENDING' } });
+    if (pending) return this.view(pending);
+    const blocker = await deletionBlocker(this.prisma, userId);
+    if (blocker) throw new BadRequestException(blocker);
+    const created = await this.prisma.deleteRequest.create({
+      data: {
+        targetType: 'CUSTOMER' as any, targetId: userId, targetLabel: `${user.name || 'Customer'} (${user.phone})`,
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 500) : null, requestedBy: userId,
+      },
+    });
+    // Signed out on every device now; the account is erased when the request is approved.
+    await this.prisma.refreshSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    return this.view(created);
+  }
+
+  async status(userId: string) {
+    const r = await this.prisma.deleteRequest.findFirst({ where: { targetType: 'CUSTOMER' as any, targetId: userId }, orderBy: { createdAt: 'desc' } });
+    return r ? this.view(r) : { status: 'NONE' };
+  }
+
+  private view(r: { id: string; status: string; createdAt: Date }) {
+    return { id: r.id, status: r.status, requestedAt: r.createdAt };
+  }
+}
+
 @ApiTags('Users')
 @ApiBearerAuth() @UseGuards(JwtAuthGuard)
 @Controller('users')
 export class UsersController {
-  constructor(private users: UsersService) {}
+  constructor(private users: UsersService, private deletion: AccountDeletionService) {}
+  @Post('me/delete-request') requestDeletion(@CurrentUser() u: JwtPayload, @Body() body: { reason?: string }) { return this.deletion.request(u.sub, body?.reason); }
+  @Get('me/delete-request') deletionStatus(@CurrentUser() u: JwtPayload) { return this.deletion.status(u.sub); }
   @Get('me') me(@CurrentUser() u: JwtPayload) { return this.users.getProfile(u.sub); }
   @Patch('me') update(@CurrentUser() u: JwtPayload, @Body() body: UpdateProfileDto) { return this.users.updateProfile(u.sub, body); }
   @Get('me/addresses') addresses(@CurrentUser() u: JwtPayload) { return this.users.listAddresses(u.sub); }
@@ -153,7 +194,7 @@ export class UsersController {
 
 @Module({
   controllers: [UsersController],
-  providers: [UsersService],
+  providers: [UsersService, AccountDeletionService],
   exports: [UsersService],
 })
 export class UsersModule {}

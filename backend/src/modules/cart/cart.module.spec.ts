@@ -19,8 +19,18 @@ describe('sanitizeCartItems', () => {
     ['too large a quantity', [{ id: 'a', qty: 100 }]],
     ['a fractional quantity', [{ id: 'a', qty: 1.5 }]],
     ['too many lines', Array.from({ length: 101 }, (_, i) => ({ id: `a${i}` }))],
+    ['a zero measurement', [{ id: 'a', qty: 1, measure: 0 }]],
+    ['a negative measurement', [{ id: 'a', qty: 1, measure: -5 }]],
+    ['a non-numeric measurement', [{ id: 'a', qty: 1, measure: 'lots' }]],
+    ['an absurd measurement', [{ id: 'a', qty: 1, measure: 2_000_000 }]],
   ])('rejects %s', (_name, items) => {
     expect(() => sanitizeCartItems(items)).toThrow(BadRequestException);
+  });
+
+  it('keeps the amount of a measurement service (5000 sq. ft., 125.5 m) beside its whole-number qty', () => {
+    expect(sanitizeCartItems([{ id: 'wp', type: 'service', price: 25, qty: 1, measure: 5000, unitType: 'sqft', unitLabel: 'Sq. Ft.' }]))
+      .toEqual([{ id: 'wp', type: 'service', price: 25, qty: 1, measure: 5000, unitType: 'sqft', unitLabel: 'Sq. Ft.' }]);
+    expect(sanitizeCartItems([{ id: 'p', qty: 1, measure: '125.5' }])).toEqual([{ id: 'p', qty: 1, measure: 125.5 }]);
   });
 });
 

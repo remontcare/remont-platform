@@ -6,7 +6,7 @@ import {
 import { OnEvent } from '@nestjs/event-emitter';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import {
-  IsArray, IsIn, IsOptional, IsString, IsNumber, IsEmail, IsEnum, IsDateString, Matches, Min, ValidateNested, IsBoolean,
+  IsArray, IsIn, IsOptional, IsString, IsNumber, IsEmail, IsEnum, IsDateString, Matches, Min, ValidateNested, IsBoolean, IsPositive,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import * as crypto from 'crypto';
@@ -26,6 +26,7 @@ import { StockHoldExpiryService } from './stock-hold-expiry.service';
 import { orderLineSnapshot } from '../catalog-variants/variant-rules';
 import { bundleRelatedServiceIds, SERVICE_TO_PRODUCT_CATEGORIES } from '../catalog-relations/order-suggestions';
 import { CUSTOMER_PARTNER_SELECT } from '../../common/order-view';
+import { QUANTITY_FIELDS, resolveQuantityConfig, validateServiceQuantity, validateProductQuantity, lineAmount } from '../../common/quantity';
 
 // ─── Pure functions (no DB) — unit-tested directly, see master-orders.split.spec.ts ───
 
@@ -159,7 +160,9 @@ export class MasterCheckoutItemDto {
   @IsIn(['SERVICE', 'PRODUCT']) type: 'SERVICE' | 'PRODUCT';
   @IsOptional() @IsString() serviceId?: string;
   @IsOptional() @IsString() productId?: string;
-  @IsOptional() @IsNumber() @Min(1) quantity?: number;
+  // > 0 here; the real rules (whole numbers vs measurement decimals, min/max, product stock/order
+  // limits) are applied per line in priceCart() from the service/product's own settings.
+  @IsOptional() @IsNumber() @IsPositive() quantity?: number;
 }
 
 class InlineAddressDto {
@@ -260,6 +263,9 @@ interface PricedGroup {
   vendorId?: string | null; // PRODUCT groups
   items: {
     serviceId?: string; productId?: string; quantity: number; unitPrice: number; totalPrice: number;
+    // MEASUREMENT service lines: the entered amount (= quantity) and its unit, stored on
+    // OrderServiceItem.measuredQuantity/unitType while its integer `quantity` column stays 1.
+    measuredQuantity?: number; unitType?: string | null;
     // Phase 8 — per-item GST snapshot for PRODUCT items, resolved via resolveProductGstLine().
     gstInclusive?: boolean; gstRatePercent?: number; taxableValue?: number; gstAmount?: number;
     // What the customer picked (name + variant options), frozen onto the order line.
@@ -408,7 +414,7 @@ export class MasterOrdersService {
     const serviceIds = Array.from(new Set(dto.items.filter((i) => i.type === 'SERVICE').map((i) => i.serviceId).filter(Boolean))) as string[];
     const productIds = Array.from(new Set(dto.items.filter((i) => i.type === 'PRODUCT').map((i) => i.productId).filter(Boolean))) as string[];
     const [services, products] = await Promise.all([
-      this.prisma.service.findMany({ where: { id: { in: serviceIds } }, include: { category: { select: { serviceModel: true, gstSection95Status: true, partnerGstProfile: true, slug: true, key: true } }, variantGroup: { select: { optionNames: true } } } }),
+      this.prisma.service.findMany({ where: { id: { in: serviceIds } }, include: { category: { select: { serviceModel: true, gstSection95Status: true, partnerGstProfile: true, slug: true, key: true, ...QUANTITY_FIELDS } }, variantGroup: { select: { optionNames: true } } } }),
       this.prisma.product.findMany({ where: { id: { in: productIds } }, include: { category: { select: { key: true } }, variantGroup: { select: { optionNames: true } } } }),
     ]);
     const serviceMap = new Map(services.map((s) => [s.id, s]));
@@ -429,6 +435,18 @@ export class MasterOrdersService {
 
     const groups = groupCartForSplit(splitItems);
     if (!groups.length) throw new BadRequestException('No valid items to order');
+
+    // Quantity rules, on the merged per-service / per-product totals (the same id twice in a cart
+    // is one line): measurement services take decimals within their min/max, everything else is a
+    // whole number; products also stay within their order limit (stock is reserved at checkout).
+    const qtyConfig = new Map(services.map((s) => [s.id, resolveQuantityConfig(s as any, (s as any).category)]));
+    for (const g of groups) {
+      if (g.type === 'SERVICE') {
+        for (const line of g.services) line.quantity = validateServiceQuantity(qtyConfig.get(line.serviceId)!, line.quantity, serviceMap.get(line.serviceId)!.name);
+      } else {
+        for (const it of g.items) it.quantity = validateProductQuantity(productMap.get(it.productId)! as any, it.quantity);
+      }
+    }
 
     // Price each group — mirrors OrdersService.create()'s per-item pricing exactly
     // (city price override for services, Product.price * qty for products), applied once
@@ -458,9 +476,15 @@ export class MasterOrdersService {
             const override = cityPriceCache.get(line.serviceId);
             if (override !== null && override !== undefined) unitPrice = override;
           }
-          const totalPrice = unitPrice * line.quantity;
-          amount += totalPrice;
-          items.push({ serviceId: line.serviceId, quantity: line.quantity, unitPrice, totalPrice, snapshot: orderLineSnapshot(svc) });
+          // Exact to the paisa (5000 sq. ft. × ₹25 = ₹1,25,000.00) — see lineAmount().
+          const totalPrice = lineAmount(unitPrice, line.quantity);
+          amount = lineAmount(1, amount + totalPrice);
+          const cfg = qtyConfig.get(line.serviceId)!;
+          const measured = cfg.mode === 'MEASUREMENT';
+          items.push({
+            serviceId: line.serviceId, quantity: line.quantity, unitPrice, totalPrice, snapshot: orderLineSnapshot(svc),
+            ...(measured ? { measuredQuantity: line.quantity, unitType: cfg.unitType } : {}),
+          });
         }
         // Service GST rate per line from the ONE shared source (TaxConfig/SAC or the
         // service's own override, else the 18% every checkout path already charged).
@@ -503,8 +527,8 @@ export class MasterOrdersService {
         const items: PricedGroup['items'] = [];
         for (const it of g.items) {
           const p = productMap.get(it.productId)!;
-          const totalPrice = Number(p.price) * it.quantity;
-          amount += totalPrice;
+          const totalPrice = lineAmount(Number(p.price), it.quantity);
+          amount = lineAmount(1, amount + totalPrice);
           // Phase 8 — resolve this line's real GST treatment instead of the old flat-18%-
           // on-the-whole-cart approach. An INCLUSIVE line's tax is only ever a split of the
           // price shown (never added again below); an EXCLUSIVE line's tax genuinely adds
@@ -768,6 +792,7 @@ export class MasterOrdersService {
         } : {}),
         items: g.items.map((it) => ({
           serviceId: it.serviceId, productId: it.productId, quantity: it.quantity, unitPrice: it.unitPrice, totalPrice: it.totalPrice,
+          ...(it.measuredQuantity != null ? { unitType: it.unitType ?? null } : {}),
         })),
       })),
       subtotal: round2(p.subtotal),
@@ -1065,7 +1090,12 @@ export class MasterOrdersService {
                 })) }
               : undefined,
             serviceItems: g.type === 'SERVICE'
-              ? { create: g.items.map((it) => ({ serviceId: it.serviceId!, quantity: it.quantity, unitPrice: it.unitPrice, totalPrice: it.totalPrice, ...(it.snapshot || {}) })) }
+              ? { create: g.items.map((it) => ({
+                  serviceId: it.serviceId!, unitPrice: it.unitPrice, totalPrice: it.totalPrice, ...(it.snapshot || {}),
+                  ...(it.measuredQuantity != null
+                    ? { quantity: 1, measuredQuantity: it.measuredQuantity, unitType: it.unitType ?? null }
+                    : { quantity: it.quantity }),
+                })) }
               : undefined,
           },
         });

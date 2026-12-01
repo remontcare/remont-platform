@@ -10,6 +10,7 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { Request, Response } from 'express';
 import { Prisma, UserRole, FulfillmentType, MemberStatus, DeliveryPartnerType } from '@prisma/client';
+import { UNIT_TYPES } from './quantity';
 import * as crypto from 'crypto';
 
 // ─── DECORATORS ─────────────────────────────────────────────────────
@@ -1004,6 +1005,13 @@ export function partnerOfferView(order: any, extra: { distanceKm?: number | null
       lines: order.serviceItems.map((si: any) => ({
         name: si.itemName || si.service?.name || null,
         quantity: si.quantity ?? 1,
+        // Measurement lines (e.g. 5000 sq. ft.): added alongside `quantity`, which stays an integer
+        // for clients that parse it as one.
+        ...(si.measuredQuantity != null ? {
+          measuredQuantity: Number(si.measuredQuantity),
+          unitType: si.unitType ?? null,
+          quantityText: `${Number(si.measuredQuantity).toLocaleString('en-IN', { maximumFractionDigits: 3 })}${si.unitType ? ' ' + (UNIT_TYPES[si.unitType] || si.unitType) : ''}`,
+        } : {}),
         options: Array.isArray(si.variantOptions) ? si.variantOptions : [],
       })),
     } : {}),

@@ -55,7 +55,8 @@ describe('ServicesService.search() — the same discovery as the website, then l
   it('falls back to a literal name match for queries discovery cannot place', async () => {
     const prisma = makePrisma([{ id: 'x1', name: 'Zebra Blinds' }]);
     const out = await new ServicesService(prisma as any, {} as any).search('zebra blinds');
-    expect(out).toEqual([{ id: 'x1', name: 'Zebra Blinds' }]);
+    // Every service the API returns carries its resolved quantity settings (default: stepper).
+    expect(out).toEqual([{ id: 'x1', name: 'Zebra Blinds', quantityConfig: expect.objectContaining({ mode: 'STEPPER', unitType: null }) }]);
     expect(prisma.extra[0].where.name.contains).toBe('zebra blinds');
     expect(prisma.extra[0].where.description).toBeUndefined(); // descriptions no longer drag in noise
   });

@@ -25,6 +25,9 @@ const SERVICES: Record<string, any> = {
   'carpenter-svc': { id: 'carpenter-svc', categoryId: CATEGORY_CARPENTER, basePrice: 400, isActive: true, paymentMode: 'ANY' },
   'svc-online-only': { id: 'svc-online-only', categoryId: CATEGORY_AC, basePrice: 1000, isActive: true, paymentMode: 'ONLINE_ONLY' },
   'svc-cod-only': { id: 'svc-cod-only', categoryId: CATEGORY_HANDYMAN, basePrice: 250, isActive: true, paymentMode: 'COD_ONLY' },
+  // Quantity system: a service-level measurement setting, and one inherited from its category.
+  'waterproof': { id: 'waterproof', name: 'Terrace waterproofing', categoryId: 'cat-waterproof', basePrice: 25, isActive: true, paymentMode: 'ANY', quantityMode: 'MEASUREMENT', unitType: 'sqft', minQuantity: '100.000', maxQuantity: '50000.000' },
+  'pipeline': { id: 'pipeline', name: 'Pipeline', categoryId: 'cat-pipeline', basePrice: 24.99, isActive: true, paymentMode: 'ANY', category: { quantityMode: 'MEASUREMENT', unitType: 'meter' } },
 };
 
 function makeService() {
@@ -502,5 +505,61 @@ describe('MasterOrdersService — Remont One CRM cart links', () => {
     expect(dto.channel).toBe('WHATSAPP');
     await ctrl.checkout(undefined, { name: 'A', phone: '+919800000000', fullAddress: 'x', items: [], paymentMethod: 'COD' } as any);
     expect(masterOrders.checkout.mock.calls[1][0].channel).toBeUndefined();
+  });
+});
+
+describe('MasterOrdersService.checkout — measurement quantities (5000 sq. ft.)', () => {
+  const opts = { customerId: 'cust-1', paymentMethod: 'COD' as const };
+
+  it('prices rate × measured amount exactly and stores the amount + unit on the line', async () => {
+    const { svc, createdOrders } = makeService();
+    const result = await svc.checkout({ items: [{ type: 'SERVICE', serviceId: 'waterproof', quantity: 5000 }], addressId: 'addr-1' } as any, opts);
+    const order = createdOrders[0];
+    expect(itemsOf(order)).toEqual([expect.objectContaining({
+      serviceId: 'waterproof', quantity: 1, measuredQuantity: 5000, unitType: 'sqft', unitPrice: 25, totalPrice: 125000,
+    })]);
+    expect(Number(order.serviceAmount)).toBe(125000);
+    expect(result.totalAmount).toBeCloseTo(147500, 2); // + 18% GST
+  });
+
+  it('category defaults apply, decimals are kept, and the total is paise-exact (125.5 m × ₹24.99)', async () => {
+    const { svc, createdOrders } = makeService();
+    await svc.checkout({ items: [{ type: 'SERVICE', serviceId: 'pipeline', quantity: 125.5 }], addressId: 'addr-1' } as any, opts);
+    expect(itemsOf(createdOrders[0])[0]).toMatchObject({ quantity: 1, measuredQuantity: 125.5, unitType: 'meter', totalPrice: 3136.25 });
+  });
+
+  it('the same measured service twice is one line with the amounts added (no duplicates)', async () => {
+    const { svc, createdOrders } = makeService();
+    await svc.checkout({ items: [
+      { type: 'SERVICE', serviceId: 'waterproof', quantity: 3000 },
+      { type: 'SERVICE', serviceId: 'waterproof', quantity: 2000 },
+    ], addressId: 'addr-1' } as any, opts);
+    expect(itemsOf(createdOrders[0])).toHaveLength(1);
+    expect(itemsOf(createdOrders[0])[0]).toMatchObject({ measuredQuantity: 5000, totalPrice: 125000 });
+  });
+
+  it('refuses amounts outside the limits and fractional counts — before anything is written', async () => {
+    const { svc, createdOrders, prisma } = makeService();
+    const run = (serviceId: string, quantity: number) => svc.checkout({ items: [{ type: 'SERVICE', serviceId, quantity }], addressId: 'addr-1' } as any, opts);
+    await expect(run('waterproof', 50)).rejects.toThrow('Minimum for Terrace waterproofing is 100 Sq. Ft.');
+    await expect(run('waterproof', 60000)).rejects.toThrow('Maximum');
+    await expect(run('pipeline', 1.234)).rejects.toThrow('decimal places');
+    await expect(run('fan-install', 1.5)).rejects.toThrow('whole number'); // stepper service
+    await expect(run('fan-install', 100)).rejects.toThrow(BadRequestException);
+    expect(createdOrders).toHaveLength(0);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('a missing quantity still means 1 for stepper services (old clients unchanged)', async () => {
+    const { svc, createdOrders } = makeService();
+    await svc.checkout({ items: [{ type: 'SERVICE', serviceId: 'tap-repair' }], addressId: 'addr-1' } as any, opts);
+    expect(itemsOf(createdOrders[0])).toEqual([{ serviceId: 'tap-repair', quantity: 1, unitPrice: 200, totalPrice: 200 }]);
+  });
+
+  it('the quote shows the same server-computed line (the client total is never trusted)', async () => {
+    const { svc } = makeService();
+    const q = await svc.quote({ items: [{ type: 'SERVICE', serviceId: 'waterproof', quantity: 5000 }], addressId: 'addr-1' } as any, { customerId: 'cust-1' });
+    expect(q.bookings[0].items[0]).toMatchObject({ serviceId: 'waterproof', quantity: 5000, unitPrice: 25, totalPrice: 125000, unitType: 'sqft' });
+    expect(q.subtotal).toBe(125000);
   });
 });

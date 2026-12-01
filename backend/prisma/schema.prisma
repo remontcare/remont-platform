@@ -178,6 +178,7 @@ enum DeleteTargetType {
   SERVICE_VENDOR
   PRODUCT_VENDOR
   SERVICE
+  CUSTOMER // a customer's own in-app "Delete my account" (see common/account-deletion.ts)
 }
 
 enum DeleteRequestStatus {
@@ -902,6 +903,16 @@ model ServiceCategory {
   // (the partner's GST is charged at checkout; only GST-registered partners are dispatched).
   partnerGstProfile  String  @default("UNREGISTERED_ONLY")
 
+  // Quantity defaults for every service in this category (a service's own value wins). All null =
+  // today's behaviour (STEPPER, whole numbers). See resolveQuantityConfig() in common/quantity.ts.
+  quantityMode     String?  // MEASUREMENT | STEPPER | FIXED
+  unitType         String?  // sqft | sqm | meter | cm | running_feet | cubic_feet | cubic_meter | kg | liter | piece | hour | visit
+  minQuantity      Decimal? @db.Decimal(12, 3)
+  maxQuantity      Decimal? @db.Decimal(12, 3)
+  allowDecimal     Boolean?
+  decimalPrecision Int?
+  defaultQuantity  Decimal? @db.Decimal(12, 3)
+
   services        Service[]
   subCategories   SubCategory[]
   commissionRules CommissionRule[]
@@ -959,6 +970,16 @@ model Service {
   isPopular       Boolean         @default(false)
   isPremium       Boolean         @default(false)
   paymentMode     ServicePaymentMode @default(ANY)
+  // How the customer enters a quantity — MEASUREMENT (types 5000 sq. ft.; the price above is the
+  // rate per unit), STEPPER (− qty +) or FIXED (one per booking). Null = the category's value, then
+  // STEPPER. Validated and priced server-side only (common/quantity.ts); clients just display.
+  quantityMode     String?
+  unitType         String?
+  minQuantity      Decimal? @db.Decimal(12, 3)
+  maxQuantity      Decimal? @db.Decimal(12, 3)
+  allowDecimal     Boolean?
+  decimalPrecision Int?
+  defaultQuantity  Decimal? @db.Decimal(12, 3)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -1168,6 +1189,9 @@ model Product {
   // null-fallback convention.
   gstInclusive    Boolean?
   stock           Int                 @default(0)
+  // Most units one order may carry (null = 999, see PRODUCT_DEFAULT_MAX in common/quantity.ts).
+  // Products are always whole numbers and never use the measurement quantity system.
+  maxOrderQuantity Int?
   images          String[]
   aiEnhancedImgs  String[]
   specifications  Json?
@@ -2299,6 +2323,11 @@ model OrderServiceItem {
   quantity   Int     @default(1)
   unitPrice  Decimal @db.Decimal(10, 2)
   totalPrice Decimal @db.Decimal(10, 2)
+  // MEASUREMENT lines only: the amount the customer entered (e.g. 5000.000 sqft) and its unit;
+  // `quantity` stays 1 and unitPrice is the rate per unit, so totalPrice = unitPrice × measuredQuantity.
+  // Null on every other line (and every line before this existed) — read as `quantity`.
+  measuredQuantity Decimal? @db.Decimal(12, 3)
+  unitType         String?
   // Snapshot of the chosen service/variant at order time (see OrderItem). Null on older lines.
   itemName       String?
   variantGroupId String?

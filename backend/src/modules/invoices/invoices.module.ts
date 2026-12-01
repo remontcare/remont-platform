@@ -10,6 +10,7 @@ import {
   nextInvoiceDocumentNumber, isValidGstinFormat, logAudit, Roles, RolesGuard,
   type BillingLineInput, type BillingTransactionTypeValue, EXTRA_WORK_ITEM_PUBLIC_SELECT,
 } from '../../common';
+import { UNIT_TYPES } from '../../common/quantity';
 import { renderInvoiceBundlePdf, buildInvoiceViewModel, type InvoiceDocKind, type InvoicePdfPage, type InvoicePaymentInfo } from './invoice-pdf';
 
 export type InvoicePdfRequest = InvoiceDocKind | 'ALL';
@@ -188,10 +189,12 @@ export class InvoicesService {
       // Same service GST source checkout charged with (TaxConfig/override, else 18%).
       const svcTax = await buildServiceTaxResolver(this.prisma);
       customerLines = order.serviceItems.map((si) => ({
-        description: si.service.name,
+        // The PDF's Qty column is narrow, so a measurement line names its unit here.
+        description: si.measuredQuantity != null && si.unitType ? `${si.service.name} (per ${UNIT_TYPES[si.unitType] || si.unitType})` : si.service.name,
         hsnSac: si.service.hsnSac || svcTax.defaultHsn,
-        qty: si.quantity,
-        unit: si.service.unit,
+        // Measurement lines bill the entered amount (5000 sq. ft. × ₹25); others their count.
+        qty: si.measuredQuantity != null ? Number(si.measuredQuantity) : si.quantity,
+        unit: si.measuredQuantity != null && si.unitType ? (UNIT_TYPES[si.unitType] || si.unitType) : si.service.unit,
         rate: Number(si.unitPrice),
         taxRatePercent: svcTax.rateFor(si.service.hsnSac, si.service.gstOverridePercent),
       }));

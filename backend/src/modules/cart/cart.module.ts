@@ -3,6 +3,7 @@ import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, CurrentUser, JwtPayload } from '../../common';
+import { MEASUREMENT_HARD_MAX } from '../../common/quantity';
 
 const MAX_LINES = 100;
 const MAX_QTY = 99;
@@ -23,12 +24,20 @@ export function sanitizeCartItems(items: unknown): Prisma.InputJsonValue[] {
     if (typeof item.id !== 'string' || !item.id || item.id.length > 100) throw new BadRequestException('Invalid cart item');
     const qty = Number(item.qty ?? 1);
     if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) throw new BadRequestException('Invalid cart quantity');
+    // Measurement services (5000 sq. ft.) carry their amount in `measure`, never in `qty` (which the
+    // website reads as a whole-number count). Checkout re-validates it against the service's limits.
+    let measure: number | undefined;
+    if (item.measure !== undefined && item.measure !== null) {
+      measure = Number(item.measure);
+      if (!Number.isFinite(measure) || measure <= 0 || measure > MEASUREMENT_HARD_MAX) throw new BadRequestException('Invalid cart measurement');
+    }
     const clean: Record<string, string | number | boolean> = {};
     for (const [key, value] of Object.entries(item).slice(0, MAX_FIELDS)) {
       if (typeof value === 'string' && value.length <= MAX_FIELD_LENGTH) clean[key] = value;
       else if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) clean[key] = value;
     }
-    return { ...clean, qty };
+    delete clean.measure;
+    return { ...clean, qty, ...(measure !== undefined ? { measure } : {}) };
   });
 }
 

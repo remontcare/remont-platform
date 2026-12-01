@@ -187,6 +187,7 @@
         <div class="form-group" style="flex:1"><label class="form-label">Price (₹) *</label><input id="prod-price" class="form-control" type="number" placeholder="199"></div>
         <div class="form-group" style="flex:1"><label class="form-label">MRP (₹)</label><input id="prod-mrp" class="form-control" type="number" placeholder="249"></div>
         <div class="form-group" style="flex:1"><label class="form-label">Stock</label><input id="prod-stock" class="form-control" type="number" value="0"></div>
+        <div class="form-group" style="flex:1"><label class="form-label">Max per order <small style="color:#9ca3af">(blank = 999)</small></label><input id="prod-max-order" class="form-control" type="number" min="1" step="1" placeholder="999"></div>
       </div>
       <div class="form-row">
         <div class="form-group" style="flex:1">
@@ -864,6 +865,7 @@ function openProdModal(prod) {
   document.getElementById('prod-gst').value = prod && prod.gstOverridePercent != null ? prod.gstOverridePercent : '';
   document.getElementById('prod-gst-inclusive').value = prod && prod.gstInclusive != null ? String(prod.gstInclusive) : '';
   document.getElementById('prod-stock').value = prod ? prod.stock : 0;
+  document.getElementById('prod-max-order').value = prod && prod.maxOrderQuantity != null ? prod.maxOrderQuantity : '';
   document.getElementById('prod-active').checked = prod ? prod.isActive : true;
   document.getElementById('prod-seo-title').value = prod ? (prod.seoTitle||'') : '';
   document.getElementById('prod-seo-desc').value = prod ? (prod.seoDesc||'') : '';
@@ -927,6 +929,7 @@ function saveProduct() {
     price: price,
     mrp: isNaN(mrp)||mrp<=0 ? undefined : mrp,
     stock: parseInt(document.getElementById('prod-stock').value)||0,
+    maxOrderQuantity: (function(){ var v=parseInt(document.getElementById('prod-max-order').value); return isNaN(v)||v<1?null:v; })(),
     hsnSac: document.getElementById('prod-hsn').value.trim()||null,
     gstOverridePercent: (function(){ var v=parseFloat(document.getElementById('prod-gst').value); return isNaN(v)?null:v; })(),
     gstInclusive: (function(){ var v=document.getElementById('prod-gst-inclusive').value; return v===''?null:(v==='true'); })(),

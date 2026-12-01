@@ -45,6 +45,8 @@ const SELLER_PROTECTED_PRODUCT_FIELDS = [
   'aiFeatureUsages', 'warrantyCases', 'productFeeRules',
   // Variant listings are admin-managed (catalog-variants module validates them).
   'variantGroupId', 'variantOptions', 'variantSortOrder', 'variantGroup',
+  // How many units one order may carry is an admin decision (see common/quantity.ts).
+  'maxOrderQuantity',
 ];
 
 // The parent listing a product belongs to (see CatalogVariantGroup), for grouping on the website.

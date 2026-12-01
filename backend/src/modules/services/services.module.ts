@@ -6,6 +6,17 @@ import { CitiesService, CitiesModule } from '../cities/cities.module';
 import { Prisma } from '@prisma/client';
 import { detectIntent, Intent } from '../ai-agent/intent-engine';
 import { discover, resolveCategorySlug, categoryUrlSlug, CategoryMatch } from './service-discovery';
+import { QUANTITY_FIELDS, resolveQuantityConfig } from '../../common/quantity';
+
+/**
+ * Every service the API returns carries its resolved quantity settings (service → category →
+ * defaults), so the website and the app show the right input — a measurement box (5000 sq. ft.)
+ * or the − qty + stepper — without merging category defaults themselves. Display only: checkout
+ * re-resolves and validates on its own.
+ */
+export function withQuantityConfig<T extends Record<string, any>>(svc: T, category?: Record<string, any> | null): T & { quantityConfig: ReturnType<typeof resolveQuantityConfig> } {
+  return { ...svc, quantityConfig: resolveQuantityConfig(svc, category ?? svc.category ?? null) };
+}
 
 // search()'s literal substring match (below) misses natural-language phrasing like
 // "AC cooling nahi kar raha" or "naya ghar banana hai" — real ServiceCategory.key
@@ -39,11 +50,12 @@ export class ServicesService {
       const activeKeys = await this.cities.getActiveServicesForCity(city);
       where.category = { key: { in: activeKeys } };
     }
-    return this.prisma.service.findMany({
+    const rows = await this.prisma.service.findMany({
       where,
       include: { category: true },
       orderBy: { name: 'asc' },
     });
+    return rows.map((r) => withQuantityConfig(r));
   }
 
   /**
@@ -68,10 +80,15 @@ export class ServicesService {
       },
     });
 
-    if (!city) return categories;
+    const withQty = categories.map((c) => ({
+      ...c,
+      services: c.services.map((s) => withQuantityConfig(s, c)),
+      subCategories: c.subCategories.map((sc) => ({ ...sc, services: sc.services.map((s) => withQuantityConfig(s, c)) })),
+    }));
+    if (!city) return withQty;
 
     const activeKeys = await this.cities.getActiveServicesForCity(city);
-    return categories.map((c) => ({
+    return withQty.map((c) => ({
       ...c,
       _unavailable: !activeKeys.includes(c.key),
     }));
@@ -83,7 +100,7 @@ export class ServicesService {
       include: { services: { where: { isActive: true } } },
     });
     if (!cat) throw new NotFoundException('Category not found');
-    return cat;
+    return { ...cat, services: cat.services.map((s) => withQuantityConfig(s, cat)) };
   }
 
   async getService(id: string, city?: string) {
@@ -97,25 +114,27 @@ export class ServicesService {
     if (city) {
       const cityPrice = await this.cities.getServicePrice(city, id);
       if (cityPrice !== null) {
-        return { ...svc, basePrice: cityPrice, _cityPrice: true };
+        return withQuantityConfig({ ...svc, basePrice: cityPrice, _cityPrice: true });
       }
     }
-    return svc;
+    return withQuantityConfig(svc);
   }
 
   async listPopular(limit = 10) {
-    return this.prisma.service.findMany({
+    const rows = await this.prisma.service.findMany({
       where: { isActive: true, isPopular: true },
       take: limit,
       include: { category: true },
     });
+    return rows.map((r) => withQuantityConfig(r));
   }
 
   async listPremium() {
-    return this.prisma.service.findMany({
+    const rows = await this.prisma.service.findMany({
       where: { isActive: true, isPremium: true },
       include: { category: true },
     });
+    return rows.map((r) => withQuantityConfig(r));
   }
 
   /**
@@ -134,18 +153,19 @@ export class ServicesService {
       include: { category: true },
       take: 20,
     });
-    if (literal.length) return literal;
+    if (literal.length) return literal.map((r) => withQuantityConfig(r));
 
     // Last resort: the coarse multilingual intent classifier the chat already uses.
     const { intent } = detectIntent(query);
     const categoryKeys = INTENT_TO_CATEGORY_KEYS[intent];
     if (!categoryKeys) return [];
-    return this.prisma.service.findMany({
+    const rows = await this.prisma.service.findMany({
       where: { isActive: true, category: { key: { in: categoryKeys } } },
       include: { category: true },
       orderBy: [{ isPopular: 'desc' }, { name: 'asc' }],
       take: 20,
     });
+    return rows.map((r) => withQuantityConfig(r));
   }
 
   // ── Service discovery (website search, voice, /services/<slug>, REMI, app) ──────────────
@@ -209,7 +229,7 @@ export class ServicesService {
     };
     const withCategory = (s: (typeof cat.services)[number]) => {
       const c = catById.get(s.categoryId);
-      return { ...s, category: c ? { id: c.id, key: c.key, slug: categoryUrlSlug(c), name: c.name } : null };
+      return { ...withQuantityConfig(s, c), category: c ? { id: c.id, key: c.key, slug: categoryUrlSlug(c), name: c.name } : null };
     };
     let services = r.services.map((m) => svcById.get(m.id)).filter(Boolean).map((s) => withCategory(s!));
     // "Mujhe carpenter chahiye" names no particular service: show the category's own services.
@@ -234,7 +254,7 @@ export class ServicesService {
     const hit = resolveCategorySlug(slugParam, input.categories, input.services);
     if (!hit) throw new NotFoundException('Category not found');
     const c = cat.categories.find((x) => x.id === hit.category.id)!;
-    const services = cat.services.filter((s) => s.categoryId === c.id);
+    const services = cat.services.filter((s) => s.categoryId === c.id).map((s) => withQuantityConfig(s, c));
     return {
       category: { ...c, subCategories: c.subCategories.filter((sc) => services.some((s) => s.subCategoryId === sc.id)) },
       canonicalSlug: categoryUrlSlug(c),
@@ -247,13 +267,13 @@ export class ServicesService {
 // Fields a public category/service page needs — never internal pricing/commission columns.
 const CATEGORY_PUBLIC = {
   id: true, key: true, slug: true, name: true, icon: true, logoUrl: true, imageUrl: true, description: true,
-  seoTitle: true, seoDesc: true, seoKeywords: true, sortOrder: true,
+  seoTitle: true, seoDesc: true, seoKeywords: true, sortOrder: true, ...QUANTITY_FIELDS,
 } as const;
 const SERVICE_PUBLIC = {
   id: true, name: true, slug: true, description: true, unit: true, inclusions: true, exclusions: true,
   basePrice: true, originalPrice: true, durationMinutes: true, imageUrl: true, images: true, pricingType: true,
   isPopular: true, isPremium: true, categoryId: true, subCategoryId: true,
-  variantGroupId: true, variantOptions: true, variantSortOrder: true, variantGroup: VARIANT_GROUP_PUBLIC,
+  variantGroupId: true, variantOptions: true, variantSortOrder: true, variantGroup: VARIANT_GROUP_PUBLIC, ...QUANTITY_FIELDS,
 } as const;
 const CATALOG_TTL_MS = 60_000;
 type DiscoveryCatalog = {
