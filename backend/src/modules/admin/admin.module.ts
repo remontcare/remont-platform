@@ -721,7 +721,7 @@ export class AdminService {
 
   // ─── Product Vendors (Sellers) ────────────────────────────────────────
   // Admin-managed only for this phase — no public self-registration.
-  // See PROJECT_ROADMAP.md "Phase 1" for the hybrid seller model this implements.
+  // See docs/archive/PROJECT_ROADMAP.md "Phase 1" for the hybrid seller model this implements.
 
   async listProductVendors(opts: { status?: VendorStatus; q?: string; limit?: number }) {
     return this.prisma.productVendor.findMany({
