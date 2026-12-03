@@ -245,6 +245,7 @@ var SIDEBAR_NAV = [
     { key:'customers', label:'Customers', icon:'👥', href:'/admin/customers.html' },
     { key:'corporate', label:'Corporate Customers', icon:'🏢', href:'/admin/corporate.html' },
     { key:'membership', label:'Membership', icon:'💎', href:'/admin/membership.html' },
+    { key:'amc', label:'AMC Plans', icon:'🛡️', href:'/admin/amc.html' },
   ]},
   { section: '💰 FINANCE', items: [
     { key:'payments', label:'Payments', icon:'💳', href:'/admin/payments.html' },
@@ -278,6 +279,7 @@ var SIDEBAR_NAV = [
   ]},
   { section: '⚙ SETTINGS', items: [
     { key:'payment-gateways', label:'Payment Gateways', icon:'💳', href:'/admin/payment-gateways.html' },
+    { key:'integrations', label:'Integrations', icon:'🔌', href:'/admin/integrations.html' },
     { key:'cities', label:'Cities', icon:'🏙', href:'/admin/cities.html' },
     { key:'users', label:'Users & Roles', icon:'👤', href:'/admin/users.html' },
     { key:'delete-requests', label:'Delete Requests', icon:'🗑️', href:'/admin/delete-requests.html', superAdminOnly:true },
