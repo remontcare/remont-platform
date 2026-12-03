@@ -5,6 +5,7 @@ import { TransformInterceptor } from './common/interceptors/transform.intercepto
 import { OtpGuardInterceptor } from './common';
 import { OrderViewInterceptor } from './common/order-view';
 import { resolveTrustProxyHops } from './common/trust-proxy';
+import { publicCacheMiddleware } from './common/public-cache';
 
 /**
  * The HTTP pipeline of the API — used by main.ts and by the end-to-end tests, so the tests run
@@ -55,6 +56,10 @@ export function configureHttpApp(app: INestApplication) {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+
+  // Public catalogue GETs (categories, services, products, CMS…) are user-independent: one copy is
+  // reused for up to 60 s and cleared on any admin/seller change — see common/public-cache.ts.
+  app.use('/api/v1', publicCacheMiddleware());
 
   app.useGlobalPipes(
     new ValidationPipe({
