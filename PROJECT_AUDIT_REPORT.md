@@ -227,5 +227,5 @@ Vercel (Static HTML/JS)  →  /api/* rewrite  →  Railway (NestJS 10)  →  Pos
 
 ---
 
-*Admin credentials: Phone `+919039142875` PIN `12345`*
+*Admin credentials: removed — kept outside the repository (the old PIN login no longer exists)*
 *Seed endpoint: `POST /api/v1/admin/seed`*
