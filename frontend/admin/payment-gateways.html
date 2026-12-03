@@ -230,6 +230,14 @@
 <script src="./common.js"></script>
 <script>
 renderSidebar('payment-gateways');
+var _pgAllowed = (function() {
+  if (!isSuperAdmin()) {
+    var main = document.querySelector('.main') || document.body;
+    main.innerHTML = '<div class="card" style="margin:24px;padding:24px"><h3>Super Admin only</h3><p style="color:#64748b">API keys and payment gateway credentials can only be viewed or changed by a Super Admin.</p></div>';
+    return false;
+  }
+  return true;
+})();
 requireAuth();
 
 var _config = null;
@@ -406,7 +414,7 @@ function testPhonePe() {
   toast('Keys saved → connection is tested on first real payment attempt', 'success');
 }
 
-load();
+if (_pgAllowed) load();
 </script>
 </body>
 </html>

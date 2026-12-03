@@ -34,6 +34,7 @@ import { MediaService } from '../media/media.service';
 import { assertNoNewInlineImages, containsInlineImage, requestIp } from '../media/media.policy';
 import { AiImagesModule } from '../ai-images/ai-images.module';
 import { AiImageRequest, AiImageService } from '../ai-images/ai-image.service';
+import { INTEGRATION_GROUPS, isMasked, isSecretSettingKey, maskSecret } from './integration-secrets';
 
 /** Actor for linking admin-saved records to their media — admins may link any READY media. */
 const ADMIN_MEDIA_ACTOR = { role: UserRole.ADMIN };
@@ -2526,11 +2527,18 @@ Return JSON with:
 
   // ─── Site Settings ───────────────────────────────────────────────────
 
+  // Integration credentials are never listed or changed here — only on Integrations (Super Admin).
   async getSettings(group?: string) {
-    return this.prisma.siteSetting.findMany({ where: group ? { group } : {} });
+    const rows = await this.prisma.siteSetting.findMany({ where: group ? { group } : {} });
+    return rows.filter((r) => !(isSecretSettingKey(r.key) && INTEGRATION_GROUPS.includes(r.group)));
   }
 
   async upsertSetting(key: string, value: string, label?: string, group?: string) {
+    const existing = await this.prisma.siteSetting.findUnique({ where: { key } });
+    const targetGroup = existing?.group ?? group ?? 'general';
+    if (isSecretSettingKey(key) && INTEGRATION_GROUPS.includes(targetGroup)) {
+      throw new ForbiddenException('Integration keys are managed on the Integrations page (Super Admin only)');
+    }
     return this.prisma.siteSetting.upsert({
       where: { key },
       create: { key, value, label: label || key, group: group || 'general' },
@@ -3638,20 +3646,34 @@ Return JSON with:
   }
 
   // ─── Integrations Config ──────────────────────────────────────────────
+  /** Secrets come back masked ("••••" + last 4) — the full value never leaves the server. */
   async getIntegrations() {
     const settings = await this.prisma.siteSetting.findMany({
-      where: { group: { in: ['payment', 'whatsapp', 'sms', 'email', 'ai'] } },
+      where: { group: { in: INTEGRATION_GROUPS } },
     });
     const grouped: Record<string, any> = {};
     for (const s of settings) {
       if (!grouped[s.group]) grouped[s.group] = {};
-      grouped[s.group][s.key] = s.value;
+      grouped[s.group][s.key] = isSecretSettingKey(s.key) ? maskSecret(s.value) : s.value;
     }
     return grouped;
   }
 
-  async updateIntegration(group: string, data: Record<string, string>) {
-    const ops = Object.entries(data).map(([key, value]) =>
+  /**
+   * Saves one integration group. A masked value sent back by the form means "unchanged". A key
+   * that already belongs to another settings group is refused, so this cannot rewrite general
+   * settings. Every change is audit-logged with the key names only — never the values.
+   */
+  async updateIntegration(group: string, data: Record<string, string>, actor?: { sub: string; role: UserRole }) {
+    if (!INTEGRATION_GROUPS.includes(group)) throw new BadRequestException('Unknown integration group');
+    const entries = Object.entries(data || {}).filter(([, value]) => typeof value === 'string' && !isMasked(value));
+    if (!entries.length) return { success: true, changed: [] };
+    const existing = await this.prisma.siteSetting.findMany({ where: { key: { in: entries.map(([k]) => k) } } });
+    const foreign = existing.filter((e) => e.group !== group).map((e) => e.key);
+    if (foreign.length) throw new BadRequestException(`Not ${group} settings: ${foreign.join(', ')}`);
+    const before = new Map(existing.map((e) => [e.key, e.value]));
+    const changed = entries.filter(([k, v]) => before.get(k) !== v).map(([k]) => k);
+    const ops = entries.map(([key, value]) =>
       this.prisma.siteSetting.upsert({
         where: { key },
         create: { key, value, label: key.replace(/_/g, ' '), group },
@@ -3659,6 +3681,12 @@ Return JSON with:
       }),
     );
     await Promise.all(ops);
+    if (actor && changed.length) {
+      await logAudit(this.prisma, {
+        actorId: actor.sub, actorRole: actor.role, action: 'INTEGRATION_UPDATED', targetType: 'Integration', targetId: group,
+        metadata: { keys: changed, secretKeys: changed.filter(isSecretSettingKey) },
+      });
+    }
     // Live-reload payment gateway when credentials change — no server restart needed
     if (group === 'payment') await this.payments.reinitialize();
     return { success: true };
@@ -4203,9 +4231,11 @@ export class AdminController {
   }
 
   // Integrations
-  @Get('integrations') getIntegrations() { return this.admin.getIntegrations(); }
-  @Patch('integrations/:group') updateIntegration(@Param('group') group: string, @Body() b: Record<string, string>) {
-    return this.admin.updateIntegration(group, b);
+  // API keys and gateway credentials: Super Admin only (masked on read, audit-logged on change).
+  @Roles(UserRole.SUPER_ADMIN) @Get('integrations') getIntegrations() { return this.admin.getIntegrations(); }
+  @Roles(UserRole.SUPER_ADMIN) @Patch('integrations/:group')
+  updateIntegration(@CurrentUser() u: JwtPayload, @Param('group') group: string, @Body() b: Record<string, string>) {
+    return this.admin.updateIntegration(group, b, { sub: u.sub, role: u.role });
   }
 
   // Review approve
