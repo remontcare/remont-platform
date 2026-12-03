@@ -278,8 +278,8 @@ var SIDEBAR_NAV = [
     { key:'reports-customer', label:'Customer Report', icon:'👥', href:'/admin/reports.html?type=customer' },
   ]},
   { section: '⚙ SETTINGS', items: [
-    { key:'payment-gateways', label:'Payment Gateways', icon:'💳', href:'/admin/payment-gateways.html' },
-    { key:'integrations', label:'Integrations', icon:'🔌', href:'/admin/integrations.html' },
+    { key:'payment-gateways', label:'Payment Gateways', icon:'💳', href:'/admin/payment-gateways.html', superAdminOnly:true },
+    { key:'integrations', label:'Integrations', icon:'🔌', href:'/admin/integrations.html', superAdminOnly:true },
     { key:'cities', label:'Cities', icon:'🏙', href:'/admin/cities.html' },
     { key:'users', label:'Users & Roles', icon:'👤', href:'/admin/users.html' },
     { key:'delete-requests', label:'Delete Requests', icon:'🗑️', href:'/admin/delete-requests.html', superAdminOnly:true },

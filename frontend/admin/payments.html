@@ -46,7 +46,7 @@
       <div style="font-size:13px;font-weight:600">Gateway Status:</div>
       <div id="gw-status-badge" style="font-size:13px;color:#9ca3af">Loading…</div>
       <div style="margin-left:auto">
-        <button class="btn btn-outline btn-sm" onclick="window.location.href='integrations.html'">⚙ Configure Gateways</button>
+        <button class="btn btn-outline btn-sm" id="cfg-gateways-btn" onclick="window.location.href='integrations.html'">⚙ Configure Gateways</button>
       </div>
     </div>
 
@@ -253,6 +253,7 @@ function loadGatewayStatus() {
 document.addEventListener('DOMContentLoaded', function() {
   if (!requireAuth()) return;
   renderSidebar('payments');
+  if (!isSuperAdmin()) { var cfgBtn = document.getElementById('cfg-gateways-btn'); if (cfgBtn) cfgBtn.style.display = 'none'; }
   loadGatewayStatus();
   loadPayments();
 });

@@ -232,6 +232,13 @@ function loadIntegrations() {
       var rzpKey = d.payment['razorpay_key_id'];
       if (rzpKey) { document.getElementById('rzp-key-id').value = rzpKey; }
     }
+    var hints = { 'rzp-key-secret': ['payment', 'razorpay_key_secret'], 'rzp-webhook-secret': ['payment', 'razorpay_webhook_secret'],
+      'wa-key': ['whatsapp', 'whatsapp_auth_key'], 'email-pass': ['email', 'email_password'], 'ai-openai-key': ['ai', 'ai_openai_key'] };
+    Object.keys(hints).forEach(function(id) {
+      var g = d[hints[id][0]] || {}; var v = g[hints[id][1]];
+      var el = document.getElementById(id);
+      if (el && v) el.placeholder = 'Saved ' + v + ' — leave blank to keep';
+    });
     // WhatsApp number
     api('GET', '/admin/settings?group=contact').then(function(s) {
       var wa = (s || []).find(function(x){ return x.key === 'whatsapp_number'; });
@@ -343,6 +350,11 @@ function testAI() {
 document.addEventListener('DOMContentLoaded', function() {
   if (!requireAuth()) return;
   renderSidebar('integrations');
+  if (!isSuperAdmin()) {
+    var main = document.querySelector('.main') || document.body;
+    main.innerHTML = '<div class="card" style="margin:24px;padding:24px"><h3>Super Admin only</h3><p style="color:#64748b">API keys and payment gateway credentials can only be viewed or changed by a Super Admin.</p></div>';
+    return;
+  }
   loadIntegrations();
 });
 </script>
