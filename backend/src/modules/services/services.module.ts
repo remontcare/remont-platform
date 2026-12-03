@@ -1,4 +1,5 @@
-import { Module, Injectable, Controller, Get, Param, Query, NotFoundException } from '@nestjs/common';
+import { Module, Injectable, Controller, Get, Param, Query, NotFoundException, UseInterceptors } from '@nestjs/common';
+import { PublicCatalogInterceptor } from './public-catalog.interceptor';
 import { ApiTags } from '@nestjs/swagger';
 import { PrismaService } from '../../prisma/prisma.module';
 import { Public } from '../../common';
@@ -263,6 +264,8 @@ type DiscoveryCatalog = {
 
 @ApiTags('Services')
 @Public()
+// Public responses never carry internal cost / partner / tax-structure fields (admin endpoints keep them).
+@UseInterceptors(PublicCatalogInterceptor)
 @Controller('services')
 export class ServicesController {
   constructor(private svc: ServicesService) {}

@@ -130,7 +130,7 @@ JWT_REFRESH_SECRET=<different strong string>
 - **43 Prisma models** all mapped correctly
 - `prisma migrate deploy` must be run on Railway before first start
 - Seed endpoint: `POST /api/v1/admin/seed` creates admin user + default data
-- Admin credentials: phone `+919039142875`, PIN set via `ADMIN_PIN` env var
+- Admin credentials: phone and login details are kept outside the repository (Railway variables)
 
 ---
 
