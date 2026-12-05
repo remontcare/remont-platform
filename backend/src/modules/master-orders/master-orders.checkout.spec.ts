@@ -479,7 +479,7 @@ describe('MasterOrdersService — Payment Mode business rules (ANY / ONLINE_ONLY
 describe('MasterOrdersService — Remont One CRM cart links', () => {
   const REF = 'c'.repeat(32);
 
-  it('a checkout carrying crmRef reports order.created to the CRM; a normal checkout reports nothing', async () => {
+  it('every checkout reports order.created to the CRM; crmRef only when it came from a CRM link', async () => {
     const { svc, crmSync, createdMasterOrders } = makeService();
     await svc.checkout({ items: [{ type: 'SERVICE', serviceId: 'fan-install', quantity: 1 }], addressId: 'addr-1', crmRef: REF } as any,
       { customerId: 'cust-1', paymentMethod: 'COD' });
@@ -488,7 +488,7 @@ describe('MasterOrdersService — Remont One CRM cart links', () => {
     const plain = makeService();
     await plain.svc.checkout({ items: [{ type: 'SERVICE', serviceId: 'fan-install', quantity: 1 }], addressId: 'addr-1' } as any,
       { customerId: 'cust-1', paymentMethod: 'COD' });
-    expect(plain.crmSync.notify).not.toHaveBeenCalled();
+    expect(plain.crmSync.notify).toHaveBeenCalledWith(expect.anything(), 'order.created', undefined);
   });
 
   it('the public checkout marks a cart-link order as a WhatsApp-channel order and passes crmRef on', async () => {

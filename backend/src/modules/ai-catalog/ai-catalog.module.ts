@@ -18,6 +18,7 @@ import { EstimatesModule, EstimatesService } from '../estimates/estimates.module
 import { CmsModule, CmsService } from '../cms/cms.module';
 import { AmcModule, AmcService } from '../amc/amc.module';
 import { ProductsModule, ProductsService } from '../products/products.module';
+import { CrmSyncModule, CrmOrderSyncService } from '../crm-sync/crm-sync.module';
 
 /**
  * AI CATALOG — a narrow, read-mostly, server-to-server API for the Remont One
@@ -35,6 +36,7 @@ import { ProductsModule, ProductsService } from '../products/products.module';
  *   GET  /api/v1/ai-catalog/products/search?q=&limit=
  *   GET  /api/v1/ai-catalog/products/:id
  *   POST /api/v1/ai-catalog/cart-link          { items: [{type, id, quantity}], crmRef }
+ *   GET  /api/v1/ai-catalog/orders/changes?since=&limit=   (CRM order catch-up, see crm-sync)
  *
  * CART LINK: the website's cart lives in the customer's browser, so the CRM
  * cannot fill it server-side. cart-link validates every item against this
@@ -110,6 +112,11 @@ class CartLinkItem {
   @IsIn(['service', 'product']) type: 'service' | 'product';
   @IsString() @Matches(SERVICE_ID) id: string;
   @IsOptional() @IsInt() @Min(1) @Max(20) quantity?: number;
+}
+
+class OrderChangesQuery {
+  @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/) since?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
 }
 
 class CartLinkBody {
@@ -331,9 +338,26 @@ export class AiCatalogController {
   @Post('cart-link') cartLink(@Body() body: CartLinkBody) { return this.svc.cartLink(body); }
 }
 
+/**
+ * The CRM's order catch-up (same key, same guard): every order changed since
+ * `since` (none = from the beginning, so the CRM's first run copies all past
+ * orders). The company's own order data going to its own CRM — see crm-sync.
+ */
+@ApiExcludeController()
+@UseGuards(AiCatalogKeyGuard)
+@Throttle({ default: { limit: 30, ttl: 60_000 } })
+@Controller('ai-catalog/orders')
+export class AiCatalogOrdersController {
+  constructor(private sync: CrmOrderSyncService) {}
+
+  @Get('changes') changes(@Query() q: OrderChangesQuery) {
+    return this.sync.listChanged(q.since ? new Date(q.since) : new Date(0), q.limit ?? 100);
+  }
+}
+
 @Module({
-  imports: [ServicesModule, CitiesModule, EstimatesModule, CmsModule, AmcModule, ProductsModule],
-  controllers: [AiCatalogController],
+  imports: [ServicesModule, CitiesModule, EstimatesModule, CmsModule, AmcModule, ProductsModule, CrmSyncModule],
+  controllers: [AiCatalogOrdersController, AiCatalogController],
   providers: [AiCatalogService, AiCatalogKeyGuard],
 })
 export class AiCatalogModule {}

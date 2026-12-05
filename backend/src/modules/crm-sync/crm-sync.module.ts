@@ -1,31 +1,92 @@
 import { Injectable, Logger, Module } from '@nestjs/common';
-import { BookingChannel } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 
 /**
  * WEBSITE -> REMONT ONE CRM ORDER SYNC
  *
- * When a customer checks out from a cart link the CRM's WhatsApp AI agent sent
- * (see ai-catalog cart-link), the website tells the CRM about the REAL order:
+ * The CRM mirrors EVERY real order of this website (website, mobile app and
+ * WhatsApp cart-link orders), so its Orders list, Finance and CEO reports see
+ * the business as it really is. Two ways, both carrying the same payload:
  *
- *   order.created    checkout created the MasterOrder (carries the CRM's crmRef)
- *   order.paid       confirmPayment() verified the online payment
- *   order.confirmed  a pending online order switched to Cash on Delivery
+ *  1. PUSH (instant, fire-and-forget) — notify():
+ *       order.created    checkout created the MasterOrder (crmRef when it came
+ *                        from a CRM WhatsApp cart link)
+ *       order.paid       confirmPayment() verified the online payment
+ *       order.confirmed  a pending online order switched to Cash on Delivery
+ *  2. PULL (catch-up, used by the CRM every few minutes) — listChanged():
+ *       every order (MasterOrder, or an older stand-alone Order) whose own row or
+ *       any of its jobs changed since a time, as "order.updated". This is how the
+ *       CRM learns about job progress, completion, cancellation and refunds —
+ *       those happen on the child Orders (MasterOrder.status stays CONFIRMED) —
+ *       and how it copies the orders placed before the sync existed.
  *
  * The website stays the source of truth: the CRM only mirrors what happened
  * here, it never creates or confirms website orders itself.
  *
- * Only orders that came through a CRM link are sent: order.created needs a
- * crmRef, and such orders are stored with channel WHATSAPP, which is what
- * later events check. Everything else is never sent anywhere.
+ * STATUS sent = the order's effective status, derived from its jobs:
+ *   master CANCELLED/REFUNDED                    -> that
+ *   every job cancelled/refunded                 -> CANCELLED (REFUNDED if any refund)
+ *   every live job COMPLETED/INVOICED/CLOSED     -> COMPLETED
+ *   any live job assigned/en route/started/...   -> IN_PROGRESS
+ *   else the master's own status (PENDING_PAYMENT / CONFIRMED)
+ * AMOUNT sent = sum of the live (not cancelled/refunded) jobs' totals, so extra
+ * work and partial cancellations are counted; falls back to the order total.
  *
  * CONFIG: CRM_ORDER_WEBHOOK_URL (the CRM's /integrations/website/orders) and
- * AI_CATALOG_API_KEY (the same shared key the CRM already uses for ai-catalog,
- * sent as x-ai-catalog-key). Unset URL => sync is off.
+ * AI_CATALOG_API_KEY (the same key the CRM already uses for ai-catalog, sent as
+ * x-ai-catalog-key; the pull endpoint is behind the same key). Unset URL => push off.
  *
- * NEVER affects checkout/payment: fire-and-forget, errors are only logged.
+ * NEVER affects checkout/payment: push is fire-and-forget, errors are only logged.
  */
-export type CrmOrderEvent = 'order.created' | 'order.paid' | 'order.confirmed';
+export type CrmOrderEvent = 'order.created' | 'order.paid' | 'order.confirmed' | 'order.updated';
+
+const DONE = new Set(['COMPLETED', 'INVOICED', 'CLOSED']);
+const DEAD = new Set(['CANCELLED', 'REFUNDED']);
+const WORKING = new Set(['VENDOR_ASSIGNED', 'VENDOR_EN_ROUTE', 'STARTED', 'IN_PROGRESS', 'EXTRA_WORK_ADDED']);
+const MAX_PAGE = 200;
+
+const CHILD_INCLUDE = {
+  service: { select: { id: true, name: true } },
+  items: { select: { productId: true, quantity: true, product: { select: { name: true } } } },
+} as const;
+
+type Item = { type: 'service' | 'product'; id: string; name: string; quantity: number };
+
+/** The order's status as the customer/business sees it (see the header). */
+export function effectiveStatus(masterStatus: string | null, jobs: { status: string }[]): string {
+  if (masterStatus && DEAD.has(masterStatus)) return masterStatus;
+  const live = jobs.filter((j) => !DEAD.has(j.status));
+  if (jobs.length && !live.length) return jobs.some((j) => j.status === 'REFUNDED') ? 'REFUNDED' : 'CANCELLED';
+  if (live.length && live.every((j) => DONE.has(j.status))) return 'COMPLETED';
+  if (live.some((j) => WORKING.has(j.status) || DONE.has(j.status))) return 'IN_PROGRESS';
+  return masterStatus || live[0]?.status || 'PENDING_PAYMENT';
+}
+
+function money(v: any): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function liveTotal(jobs: { status: string; totalAmount: any }[], fallback: any): number {
+  const live = jobs.filter((j) => !DEAD.has(j.status));
+  const sum = live.reduce((s, j) => s + money(j.totalAmount), 0);
+  return live.length && sum > 0 ? Math.round(sum * 100) / 100 : money(fallback);
+}
+
+function itemsOf(jobs: any[]): Item[] {
+  const items: Item[] = [];
+  for (const c of jobs) {
+    if (c.service) items.push({ type: 'service', id: c.service.id, name: c.service.name, quantity: 1 });
+    for (const it of c.items || []) {
+      items.push({ type: 'product', id: it.productId, name: it.product?.name || 'Product', quantity: it.quantity });
+    }
+  }
+  return items;
+}
+
+function latest(...dates: (Date | null | undefined)[]): Date {
+  return dates.filter(Boolean).reduce((a: any, b: any) => (b > a ? b : a), new Date(0)) as Date;
+}
 
 @Injectable()
 export class CrmOrderSyncService {
@@ -38,42 +99,106 @@ export class CrmOrderSyncService {
       this.logger.warn(`CRM order sync failed (${event}): ${e?.message || e}`));
   }
 
-  async buildPayload(masterOrderId: string, event: CrmOrderEvent, crmRef?: string) {
-    const mo = await this.prisma.masterOrder.findUnique({
-      where: { id: masterOrderId },
-      include: {
-        customer: { select: { name: true, phone: true } },
-        childOrders: {
-          include: {
-            service: { select: { id: true, name: true } },
-            items: { select: { productId: true, quantity: true, product: { select: { name: true } } } },
-          },
-        },
-      },
-    });
-    if (!mo) return null;
-    if (!crmRef && mo.channel !== BookingChannel.WHATSAPP) return null;   // not a CRM-linked order
-    const items: { type: 'service' | 'product'; id: string; name: string; quantity: number }[] = [];
-    for (const c of mo.childOrders as any[]) {
-      if (c.service) items.push({ type: 'service', id: c.service.id, name: c.service.name, quantity: 1 });
-      for (const it of c.items || []) {
-        items.push({ type: 'product', id: it.productId, name: it.product?.name || 'Product', quantity: it.quantity });
-      }
-    }
+  /** One MasterOrder as the CRM payload. */
+  private masterPayload(mo: any, event: CrmOrderEvent, crmRef?: string | null) {
+    const jobs = (mo.childOrders || []) as any[];
     return {
       event,
       crmRef: crmRef ?? null,
       masterOrderNumber: mo.masterOrderNumber,
-      status: mo.status,
+      status: effectiveStatus(mo.status, jobs),
       paymentStatus: mo.paymentStatus,
       paymentMethod: mo.paymentMethod,
-      totalAmount: Number(mo.totalAmount),
+      totalAmount: liveTotal(jobs, mo.totalAmount),
       customerName: mo.guestName || mo.customer?.name || null,
       customerPhone: mo.guestPhone || mo.customer?.phone || null,
       city: mo.snapshotCity,
-      items,
+      channel: mo.channel || null,
+      items: itemsOf(jobs),
+      createdAt: mo.createdAt ? new Date(mo.createdAt).toISOString() : null,
+      updatedAt: latest(mo.updatedAt, ...jobs.map((j) => j.updatedAt)).toISOString(),
       occurredAt: new Date().toISOString(),
     };
+  }
+
+  /** An older stand-alone Order (no MasterOrder) as the CRM payload. */
+  private standalonePayload(o: any) {
+    return {
+      event: 'order.updated' as CrmOrderEvent,
+      crmRef: null,
+      masterOrderNumber: o.orderNumber,
+      status: effectiveStatus(null, [o]),
+      paymentStatus: o.paymentStatus,
+      paymentMethod: o.paymentMethod,
+      totalAmount: money(o.totalAmount),
+      customerName: o.guestName || o.customer?.name || null,
+      customerPhone: o.guestPhone || o.customer?.phone || null,
+      city: o.snapshotCity,
+      channel: o.channel || null,
+      items: itemsOf([o]),
+      createdAt: o.createdAt ? new Date(o.createdAt).toISOString() : null,
+      updatedAt: latest(o.updatedAt).toISOString(),
+      occurredAt: new Date().toISOString(),
+    };
+  }
+
+  async buildPayload(masterOrderId: string, event: CrmOrderEvent, crmRef?: string) {
+    const mo = await this.prisma.masterOrder.findUnique({
+      where: { id: masterOrderId },
+      include: { customer: { select: { name: true, phone: true } }, childOrders: { include: CHILD_INCLUDE } },
+    });
+    if (!mo) return null;
+    return this.masterPayload(mo, event, crmRef);
+  }
+
+  /**
+   * Orders changed since `since` (oldest change first), at most `limit`, and
+   * `nextSince`: where the CRM asks from next time. Repeats are harmless (the
+   * CRM sync is idempotent by order number), skipping is not — so when a scan
+   * was cut short, nextSince never passes the last row it actually scanned.
+   */
+  async listChanged(since: Date, limit = 100) {
+    const take = Math.max(1, Math.min(limit, MAX_PAGE));
+    const scan = take * 5;               // jobs per order are few; enough candidates for one page
+    const [masters, jobs] = await Promise.all([
+      this.prisma.masterOrder.findMany({
+        where: { updatedAt: { gte: since } }, select: { id: true, updatedAt: true },
+        orderBy: { updatedAt: 'asc' }, take: scan }),
+      this.prisma.order.findMany({
+        where: { updatedAt: { gte: since } }, select: { id: true, masterOrderId: true, updatedAt: true },
+        orderBy: { updatedAt: 'asc' }, take: scan }),
+    ]);
+    const masterIds = new Set<string>(masters.map((m) => m.id));
+    const loneIds: string[] = [];
+    for (const j of jobs) {
+      if (j.masterOrderId) masterIds.add(j.masterOrderId);
+      else loneIds.push(j.id);
+    }
+    const [mos, lone] = await Promise.all([
+      masterIds.size ? this.prisma.masterOrder.findMany({
+        where: { id: { in: [...masterIds] } },
+        include: { customer: { select: { name: true, phone: true } }, childOrders: { include: CHILD_INCLUDE } },
+      }) : [],
+      loneIds.length ? this.prisma.order.findMany({
+        where: { id: { in: loneIds } },
+        include: { customer: { select: { name: true, phone: true } }, ...CHILD_INCLUDE },
+      }) : [],
+    ]);
+    const all = [
+      ...mos.map((mo: any) => this.masterPayload(mo, 'order.updated')),
+      ...lone.map((o: any) => this.standalonePayload(o)),
+    ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    const orders = all.slice(0, take);
+    // Upper bound of what this call has seen completely.
+    const bounds: string[] = [];
+    if (all.length > take) bounds.push(orders[orders.length - 1].updatedAt);
+    if (masters.length === scan) bounds.push(new Date(masters[scan - 1].updatedAt).toISOString());
+    if (jobs.length === scan) bounds.push(new Date(jobs[scan - 1].updatedAt).toISOString());
+    const hasMore = bounds.length > 0;
+    const nextSince = hasMore
+      ? bounds.sort()[0]
+      : (orders.length ? orders[orders.length - 1].updatedAt : since.toISOString());
+    return { orders, hasMore, nextSince };
   }
 
   private async send(masterOrderId: string, event: CrmOrderEvent, crmRef?: string) {

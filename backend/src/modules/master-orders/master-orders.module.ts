@@ -1117,7 +1117,8 @@ export class MasterOrdersService {
     }
 
     if (couponId) await this.coupons.recordUsage(couponId, customerId, masterOrder.id, couponDiscount);
-    if (dto.crmRef) this.crmSync?.notify(masterOrder.id, 'order.created', dto.crmRef);
+    // Every order goes to the CRM (crmRef only when it came from a CRM WhatsApp cart link).
+    this.crmSync?.notify(masterOrder.id, 'order.created', dto.crmRef);
 
     // Wallet: taken inside the checkout transaction above (COD and ONLINE).
 
