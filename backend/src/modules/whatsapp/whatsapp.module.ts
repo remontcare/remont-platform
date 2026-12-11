@@ -70,19 +70,56 @@ export class WhatsappService {
   constructor(private prisma: PrismaService) {}
 
   /**
-   * Login OTP through the MSG91 flow template. The approved template carries the code in
-   * ##remontloginotp## (name overridable with MSG91_OTP_VAR); `otp` and the full `message`
-   * text are sent too so older templates keep working. The code is masked in WhatsappLog.
+   * Login OTP. When CRM_OTP_URL + CRM_OTP_API_KEY are set it goes through the Remont One CRM
+   * (WhatsApp Cloud API, template remont_login_otp); otherwise through the MSG91 flow template,
+   * which carries the code in ##remontloginotp## (name overridable with MSG91_OTP_VAR). The code
+   * is masked in WhatsappLog and never written to the server log.
    */
   async sendOtp(phone: string, otp: string) {
     const lang = await this.getLang(phone);
     const body = this.render('OTP', lang, { otp });
+    if (process.env.CRM_OTP_URL && process.env.CRM_OTP_API_KEY) return this.sendOtpViaCrm(phone, otp, body);
     const templateId = process.env.MSG91_OTP_TEMPLATE_ID || process.env.MSG91_TEMPLATE_ID;
     const varName = (process.env.MSG91_OTP_VAR || 'remontloginotp').trim();
     return this.send(phone, body, WhatsappMessageType.OTP, {}, {
       redact: otp,
       ...(templateId ? { template: { id: templateId, vars: { message: body, otp, [varName]: otp } } } : {}),
     });
+  }
+
+  /** POST {phone: 91XXXXXXXXXX, code} to the CRM with X-Internal-Key; 10 s timeout. */
+  private async sendOtpViaCrm(phone: string, otp: string, body: string) {
+    const log = await this.prisma.whatsappLog.create({
+      data: {
+        toPhone: phone, messageType: WhatsappMessageType.OTP, messageBody: body.split(otp).join('****'),
+        templateUsed: 'remont_login_otp', status: 'SENT',
+      },
+    });
+    const masked = `****${otp.slice(-2)}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    let delivered = false;
+    try {
+      const res = await fetch(process.env.CRM_OTP_URL as string, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Internal-Key': process.env.CRM_OTP_API_KEY as string },
+        body: JSON.stringify({ phone: `91${String(phone).replace(/\D/g, '').slice(-10)}`, code: otp }),
+        signal: ctrl.signal,
+      });
+      const result = (await res.json().catch(() => ({}))) as any;
+      if (res.ok && result?.ok) {
+        delivered = true;
+        this.logger.log(`📤 CRM OTP ${masked} sent to ${phone} (${result.message_id || 'no id'})`);
+      } else {
+        this.logger.warn(`CRM OTP ${masked} to ${phone} failed: HTTP ${res.status} ${result?.error || ''} ${result?.meta_code ?? ''}`.trim());
+      }
+    } catch (e) {
+      this.logger.error(`CRM OTP ${masked} to ${phone} HTTP error: ${e.name === 'AbortError' ? 'timeout' : e.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!delivered) await this.prisma.whatsappLog.update({ where: { id: log.id }, data: { status: 'FAILED' } });
+    return { ...log, delivered };
   }
 
   async sendJobAssigned(vendorUserId: string, order: any) {

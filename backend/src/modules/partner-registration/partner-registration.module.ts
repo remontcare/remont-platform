@@ -242,7 +242,7 @@ export class PartnerRegistrationService {
     }
 
     // This is the one server-side proof that OTP was actually verified (see auth.module.ts's
-    // verifyOtp — real or DEV_OTP_OVERRIDE, both set isVerified:true the same way). The JWT
+    // verifyOtp — a real OTP; DEV_OTP_OVERRIDE only outside production). The JWT
     // guard on /submit already implies a verified user, but this stays as defense in depth so
     // no caller can ever create an application for a phone nobody proved they controlled.
     const verifiedUser = await this.prisma.user.findUnique({ where: { phone: rec.phone } });

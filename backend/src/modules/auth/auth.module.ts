@@ -21,19 +21,16 @@ import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
 // the self-provisioning hole this endpoint previously had.
 const SELF_SIGNUP_ROLES: UserRole[] = [UserRole.CUSTOMER, UserRole.SERVICE_VENDOR, UserRole.PRODUCT_VENDOR];
 /**
- * Whether the shared test login code (DEV_OTP_OVERRIDE) may be used for this phone. In production
- * only for the numbers in DEV_OTP_ALLOWED_PHONES (comma-separated; compared on the last 10 digits)
- * and off when that list is empty — never a universal login to every account. Outside production
- * it works for any number (local development).
+ * Whether the shared test login code (DEV_OTP_OVERRIDE) may be used for this phone. Never in
+ * production — not even for a listed number (an admin account must log in with a real OTP).
+ * Outside production it works for any number (local development).
  */
 export function devOtpAllowedFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
   if (!env.DEV_OTP_OVERRIDE) return false;
-  if (env.NODE_ENV !== 'production') return true;
-  const last10 = (p: string) => String(p || '').replace(/\D/g, '').slice(-10);
-  const allowed = String(env.DEV_OTP_ALLOWED_PHONES || '').split(',').map(last10).filter((p) => p.length === 10);
-  return allowed.includes(last10(phone));
+  return env.NODE_ENV !== 'production';
 }
 
+const OTP_TTL_SECONDS = 5 * 60;
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
 const OTP_MAX_ATTEMPTS = 5;
 
@@ -109,7 +106,7 @@ export class AuthService {
 
     const otp = generateOtp();
     const now = new Date();
-    const otpExpiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+    const otpExpiresAt = new Date(now.getTime() + OTP_TTL_SECONDS * 1000);
     const requestedRole = dto.role && SELF_SIGNUP_ROLES.includes(dto.role) ? dto.role : undefined;
 
     const user = await this.prisma.user.upsert({
@@ -145,7 +142,7 @@ export class AuthService {
       },
     });
 
-    return { message: 'OTP sent', phone: dto.phone, expiresInSeconds: 600, isNewUser: !user.isVerified };
+    return { message: 'OTP sent', phone: dto.phone, expiresInSeconds: OTP_TTL_SECONDS, isNewUser: !user.isVerified };
   }
 
   async verifyOtp(dto: VerifyOtpDto, req: Request) {
@@ -173,8 +170,7 @@ export class AuthService {
     // fixed test code can be enabled via DEV_OTP_OVERRIDE env var. Still requires a prior
     // send-otp call (the check above), and still runs the real role-elevation logic below —
     // unlike the old frontend-only "1234 always works" shortcuts this replaces, which skipped
-    // the backend (and role elevation) entirely. Unset the env var to disable. In production it
-    // only works for the numbers in DEV_OTP_ALLOWED_PHONES (see devOtpAllowedFor).
+    // the backend (and role elevation) entirely. Never accepted in production (see devOtpAllowedFor).
     const devOtp = process.env.DEV_OTP_OVERRIDE;
     const isDevOtp = !!devOtp && dto.otp === devOtp && devOtpAllowedFor(dto.phone);
     if (!isDevOtp) {
