@@ -1,5 +1,6 @@
 import { Injectable, Logger, Module } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.module';
+import { partnerCodeOf } from '../../common/order-view';
 
 /**
  * WEBSITE -> REMONT ONE CRM ORDER SYNC
@@ -32,6 +33,13 @@ import { PrismaService } from '../../prisma/prisma.module';
  * AMOUNT sent = sum of the live (not cancelled/refunded) jobs' totals, so extra
  * work and partial cancellations are counted; falls back to the order total.
  *
+ * JOBS sent = one entry per job (child order): partner (public partner code +
+ * name, never the phone), handed over / started / completed / cancelled times,
+ * who cancelled (CUSTOMER | PARTNER | ADMIN | SYSTEM, from the job timeline) and
+ * why, and how often partners gave the job back (PARTNER_REJECTED) and why. The
+ * CRM uses it for the order's job trail, its Lost sales report and the staff
+ * tasks that try to save a cancelled or stuck job.
+ *
  * CONFIG: CRM_ORDER_WEBHOOK_URL (the CRM's /integrations/website/orders) and
  * AI_CATALOG_API_KEY (the same key the CRM already uses for ai-catalog, sent as
  * x-ai-catalog-key; the pull endpoint is behind the same key). Unset URL => push off.
@@ -45,10 +53,21 @@ const DEAD = new Set(['CANCELLED', 'REFUNDED']);
 const WORKING = new Set(['VENDOR_ASSIGNED', 'VENDOR_EN_ROUTE', 'STARTED', 'IN_PROGRESS', 'EXTRA_WORK_ADDED']);
 const MAX_PAGE = 200;
 
+const TRAIL = ['VENDOR_ASSIGNED', 'CANCELLED', 'PARTNER_REJECTED'];
+const MAX_JOBS = 50;
+// Matches STOCK_HOLD_EXPIRED_REASON (stock-hold-expiry.service.ts) for rows written before the timeline existed.
+const SYSTEM_REASON = /hold expired|payment not (completed|received)/i;
+
 const CHILD_INCLUDE = {
   service: { select: { id: true, name: true } },
   items: { select: { productId: true, quantity: true, product: { select: { name: true } } } },
-} as const;
+  vendor: { select: { id: true, fullName: true, businessName: true } },
+  timeline: {
+    where: { status: { in: TRAIL } },
+    select: { status: true, note: true, actorId: true, actorRole: true, createdAt: true },
+    orderBy: { createdAt: 'asc' as const },
+  },
+};
 
 type Item = { type: 'service' | 'product'; id: string; name: string; quantity: number };
 
@@ -84,6 +103,53 @@ function itemsOf(jobs: any[]): Item[] {
   return items;
 }
 
+function iso(d: any): string | null {
+  return d ? new Date(d).toISOString() : null;
+}
+
+/** Who cancelled a job, from its timeline (the reason text only as a fallback for old rows). */
+export function cancelledBy(job: any): 'CUSTOMER' | 'PARTNER' | 'ADMIN' | 'SYSTEM' | null {
+  if (!DEAD.has(job.status)) return null;
+  const rows = (job.timeline || []).filter((t: any) => t.status === 'CANCELLED');
+  const t = rows[rows.length - 1];
+  if (t) {
+    if (t.actorRole === 'CUSTOMER') return 'CUSTOMER';
+    if (t.actorRole === 'SERVICE_VENDOR') return 'PARTNER';
+    if (['ADMIN', 'SUPER_ADMIN', 'CRM_AGENT'].includes(t.actorRole)) return t.actorId ? 'ADMIN' : 'SYSTEM';
+  }
+  const reason = String(job.cancelReason || '');
+  if (/^admin:/i.test(reason)) return 'ADMIN';
+  if (SYSTEM_REASON.test(reason)) return 'SYSTEM';
+  return null;
+}
+
+/** The job trail the CRM records (see the header). */
+export function jobsOf(jobs: any[]) {
+  return jobs.slice(0, MAX_JOBS).map((j) => {
+    const tl = (j.timeline || []) as any[];
+    const rejected = tl.filter((t) => t.status === 'PARTNER_REJECTED');
+    const lastReject = rejected[rejected.length - 1];
+    const assigned = tl.filter((t) => t.status === 'VENDOR_ASSIGNED');
+    return {
+      jobNo: j.orderNumber,
+      type: j.type || null,
+      status: j.status,
+      partnerCode: j.vendorId ? partnerCodeOf(j.vendorId) : null,
+      partnerName: j.vendor ? (j.vendor.businessName || j.vendor.fullName || null) : null,
+      assignedAt: j.vendorId && assigned.length ? iso(assigned[assigned.length - 1].createdAt) : null,
+      startedAt: iso(j.startedAt),
+      completedAt: iso(j.completedAt),
+      cancelledAt: iso(j.cancelledAt),
+      cancelReason: j.cancelReason || null,
+      cancelledBy: cancelledBy(j),
+      partnerRejections: rejected.length,
+      lastRejectReason: lastReject?.note || null,
+      lastRejectAt: lastReject ? iso(lastReject.createdAt) : null,
+      amount: money(j.totalAmount),
+    };
+  });
+}
+
 function latest(...dates: (Date | null | undefined)[]): Date {
   return dates.filter(Boolean).reduce((a: any, b: any) => (b > a ? b : a), new Date(0)) as Date;
 }
@@ -115,6 +181,7 @@ export class CrmOrderSyncService {
       city: mo.snapshotCity,
       channel: mo.channel || null,
       items: itemsOf(jobs),
+      jobs: jobsOf(jobs),
       createdAt: mo.createdAt ? new Date(mo.createdAt).toISOString() : null,
       updatedAt: latest(mo.updatedAt, ...jobs.map((j) => j.updatedAt)).toISOString(),
       occurredAt: new Date().toISOString(),
@@ -136,6 +203,7 @@ export class CrmOrderSyncService {
       city: o.snapshotCity,
       channel: o.channel || null,
       items: itemsOf([o]),
+      jobs: jobsOf([o]),
       createdAt: o.createdAt ? new Date(o.createdAt).toISOString() : null,
       updatedAt: latest(o.updatedAt).toISOString(),
       occurredAt: new Date().toISOString(),

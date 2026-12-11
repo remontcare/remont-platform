@@ -7,7 +7,7 @@ import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AgencyStatus, Language, MediaEntityType, OrderStatus, UserRole, VendorStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, JwtPayload, releaseProductStock, isVendorLocationEligible, normalizeSkillKey, writeOrderTimeline, VENDOR_DISPATCHABLE_FULFILLMENT_TYPES, EXTRA_WORK_ITEM_PUBLIC_SELECT, haversineKm, isValidIndiaCoords, LOCATION_STALE_AFTER_MS, isScheduledForLater, loadScheduledDispatchConfig, scheduledReleaseAt, ROUTING_DECISION_SCHEDULED, partnerOfferView, ARRIVAL_RESET_DATA, vendorAllowedForOrder } from '../../common';
 import { partnerCodeOf } from '../../common/order-view';
@@ -59,6 +59,11 @@ export class VendorLocationDto {
 
 export class VendorOnlineStatusDto {
   @IsBoolean() isOnline: boolean;
+}
+
+/** Why the partner gave a job back (optional) — kept on the job's timeline and sent to the CRM. */
+export class RejectJobDto {
+  @IsOptional() @IsString() @MaxLength(300) reason?: string;
 }
 
 export class VendorAttendanceDto {
@@ -576,7 +581,7 @@ export class ServiceVendorsService {
     return updated;
   }
 
-  async rejectJob(userId: string, orderId: string) {
+  async rejectJob(userId: string, orderId: string, reason?: string) {
     const v = await this.prisma.serviceVendor.findUnique({ where: { userId } });
     if (!v) throw new NotFoundException();
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
@@ -591,6 +596,12 @@ export class ServiceVendorsService {
       // The next partner must record their own arrival — never inherit this partner's.
       data: { vendorId: null, status: 'CONFIRMED', ...ARRIVAL_RESET_DATA },
     });
+    // A record of every give-back (who + why): the CRM shows it and makes a "reassign" task, so the
+    // job is not silently left without a partner. Never blocks the release itself.
+    await writeOrderTimeline(this.prisma, {
+      orderId, status: 'PARTNER_REJECTED', note: (reason || '').trim().slice(0, 300) || undefined,
+      actorId: v.id, actorRole: UserRole.SERVICE_VENDOR,
+    }).catch(() => undefined);
     return released;
   }
 
@@ -646,7 +657,7 @@ export class ServiceVendorsController {
   @Get('me/upcoming-scheduled-jobs') upcomingScheduled(@CurrentUser() u: JwtPayload) { return this.vs.upcomingScheduledJobs(u.sub).then(withoutCustomerOtps); }
   @Get('me/jobs/:orderId') jobDetail(@CurrentUser() u: JwtPayload, @Param('orderId') id: string) { return this.vs.getJobDetail(u.sub, id).then(withoutCustomerOtps); }
   @Post('me/jobs/:orderId/accept') accept(@CurrentUser() u: JwtPayload, @Param('orderId') id: string) { return this.vs.acceptJob(u.sub, id).then(withoutCustomerOtps); }
-  @Post('me/jobs/:orderId/reject') reject(@CurrentUser() u: JwtPayload, @Param('orderId') id: string) { return this.vs.rejectJob(u.sub, id).then(withoutCustomerOtps); }
+  @Post('me/jobs/:orderId/reject') reject(@CurrentUser() u: JwtPayload, @Param('orderId') id: string, @Body() b?: RejectJobDto) { return this.vs.rejectJob(u.sub, id, b?.reason).then(withoutCustomerOtps); }
 }
 
 // ─── Product Vendor ───
