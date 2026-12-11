@@ -39,7 +39,7 @@ function load(initial, server, hostname = 'www.remontindia.com') {
   const setTimeout = (fn) => { timers.push(fn); };
   vm.runInNewContext(SRC, { window, localStorage, fetch, setTimeout, Headers: undefined, Promise, JSON, Object, Error, Array });
   const flush = async () => { while (timers.length) timers.shift()(); for (let i = 0; i < 10; i++) await Promise.resolve(); };
-  return { auth: window.RemontAuth, localStorage, calls, flush };
+  return { auth: window.RemontAuth, partner: window.RemontPartnerAuth, localStorage, calls, flush, window };
 }
 const SESSION = { remont_access_token: 'A1', remont_refresh_token: 'R1', remont_user: '{"id":"u1"}' };
 const rotate = (url, opts) => {
@@ -197,4 +197,51 @@ test('local dev (API on another origin): body-token flow unchanged, no cookie he
   const none = load({ remont_access_token: 'A1' }, () => json(200, {}), 'localhost');
   await assert.rejects(none.auth.refresh(), /No refresh token/);
   assert.equal(none.auth.canRefresh(), false);
+});
+
+// ── Stage (c): the home-page partner widget has its own session (pr_* keys, partner cookie) ──
+
+test('partner login uses the partner cookie and pr_* keys; the customer session is untouched', async () => {
+  const ctx = load({ remont_access_token: 'C1', remont_user: '{"id":"c"}' },
+    () => json(200, { data: { accessToken: 'P1', user: { id: 'p', role: 'SERVICE_VENDOR' } } }));
+  await ctx.partner.verifyOtp('+919425442156', '123456', { role: 'SERVICE_VENDOR' });
+  assert.equal(ctx.calls[0].mode, 'partner-cookie');
+  assert.equal(ctx.localStorage.getItem('pr_token'), 'P1');
+  assert.equal(ctx.localStorage.getItem('remont_access_token'), 'C1');
+  assert.equal(ctx.partner.getToken(), 'P1');
+  assert.equal(ctx.auth.getToken(), 'C1');
+});
+
+test('partner 401 → partner refresh (partner cookie) → replay; customer token never used', async () => {
+  const ctx = load({ pr_token: 'P1', remont_access_token: 'C1' }, (url, opts) => {
+    if (url.endsWith('/auth/refresh')) return json(200, { data: { accessToken: 'P2' } });
+    return opts.headers.Authorization === 'Bearer P2' ? json(200, {}) : json(401, {});
+  });
+  const res = await ctx.partner.authFetch('/api/v1/vendors/service/me', { headers: { Authorization: 'Bearer P1' } });
+  assert.equal(res.status, 200);
+  assert.equal(ctx.calls[1].mode, 'partner-cookie');
+  assert.equal(ctx.partner.getToken(), 'P2');
+  assert.equal(ctx.auth.getToken(), 'C1');
+});
+
+test('partner offline during refresh → partner stays signed in; refused → only the partner is signed out', async () => {
+  const off = load({ pr_token: 'P1' }, (url) => { if (url.endsWith('/auth/refresh')) throw new TypeError('offline'); return json(401, {}); });
+  await off.partner.authFetch('/x', { headers: { Authorization: 'Bearer P1' } });
+  assert.equal(off.partner.getToken(), 'P1');
+
+  const no = load({ pr_token: 'P1', remont_access_token: 'C1' }, () => json(401, {}));
+  await no.partner.authFetch('/x', { headers: { Authorization: 'Bearer P1' } });
+  assert.equal(no.partner.getToken(), null);
+  assert.equal(no.auth.getToken(), 'C1');
+});
+
+test('partner logout does not navigate away and does not touch the customer session', async () => {
+  let navigated = false;
+  const ctx = load({ pr_token: 'P1', remont_access_token: 'C1' }, () => json(200, {}));
+  ctx.window.location.replace = () => { navigated = true; };
+  ctx.partner.logout();
+  assert.equal(navigated, false);
+  assert.equal(ctx.partner.getToken(), null);
+  assert.equal(ctx.auth.getToken(), 'C1');
+  assert.equal(ctx.calls[0].mode, 'partner-cookie');
 });

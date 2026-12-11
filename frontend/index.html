@@ -14120,9 +14120,9 @@ var _ppOnline = true;
 var _ppJobTab = 'new';
 
 window.openPartnerFlow = function() {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   if (token) {
-    fetch(API_BASE + '/api/v1/vendors/service/me', { headers: { 'Authorization': 'Bearer ' + token } })
+    RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me', { headers: { 'Authorization': 'Bearer ' + token } })
       .then(function(r) { return r.json(); })
       .then(function(res) {
         var p = (res && res.data) ? res.data : res;
@@ -14187,13 +14187,12 @@ window.paVerifyOtp = function() {
   document.getElementById('pa-otp-msg').textContent = '';
 
   document.getElementById('pa-otp-msg').textContent = 'Verifying…';
-  fetch(API_BASE + '/api/v1/auth/verify-otp', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone: phone, otp: otp, role: 'SERVICE_VENDOR', name: 'Partner' })
-  }).then(function(r) { return r.json(); })
-    .then(function(res) {
-      var d = res.data || res;
-      if (d.accessToken) { localStorage.setItem('pr_token', d.accessToken); }
+  RemontPartnerAuth.verifyOtp(phone, otp, { role: 'SERVICE_VENDOR', name: 'Partner' })
+    .catch(function(err) {
+      if (err && err.status) return { message: err.message }; // wrong/expired OTP: show the server's message
+      throw err;
+    })
+    .then(function(d) {
       if (d.accessToken || (d.user && d.user.id)) {
         document.getElementById('pa-otp-msg').textContent = '';
         closePartnerAuth();
@@ -14207,9 +14206,9 @@ window.paVerifyOtp = function() {
 };
 
 function _checkAndOpenPortal(phone, authData) {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   if (!token) { window.location.href = '/partner-register.html'; return; }
-  fetch(API_BASE + '/api/v1/vendors/service/me', { headers: { 'Authorization': 'Bearer ' + token } })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me', { headers: { 'Authorization': 'Bearer ' + token } })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var p = (res && res.data) ? res.data : res;
@@ -14272,17 +14271,17 @@ window.togglePartnerOnline = function() {
 function _ppOngoingStatuses(s) { return s === 'VENDOR_EN_ROUTE' || s === 'STARTED' || s === 'IN_PROGRESS' || s === 'EXTRA_WORK_ADDED'; }
 
 function _ppLoadDashboard() {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   if (!token) return;
   var headers = { 'Authorization': 'Bearer ' + token };
-  fetch(API_BASE + '/api/v1/vendors/service/me/available-jobs', { headers: headers })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/available-jobs', { headers: headers })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var avail = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
       var alert = document.getElementById('pp-new-alert');
       if (alert) { alert.style.display = avail.length ? '' : 'none'; if (avail.length) document.getElementById('pp-alert-count').textContent = avail.length; }
     }).catch(function() {});
-  fetch(API_BASE + '/api/v1/vendors/service/me/jobs', { headers: headers })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/jobs', { headers: headers })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var jobs = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -14291,7 +14290,7 @@ function _ppLoadDashboard() {
       document.getElementById('pp-stat-jobs').textContent = todayCount;
       _renderJobCards(jobs.slice(0,3), document.getElementById('pp-recent-jobs'), true);
     }).catch(function() {});
-  fetch(API_BASE + '/api/v1/vendors/service/me/earnings', { headers: headers })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/earnings', { headers: headers })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var d = (res && res.data) ? res.data : res;
@@ -14300,13 +14299,13 @@ function _ppLoadDashboard() {
 }
 
 function _ppLoadJobs(tab) {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   var list = document.getElementById('pp-jobs-list');
   list.innerHTML = '<div style="text-align:center;padding:32px;color:#9ca3af">Loading…</div>';
   if (!token) { list.innerHTML = _ppEmpty('🔑', 'Login required', 'Please authenticate first'); return; }
   var headers = { 'Authorization': 'Bearer ' + token };
   if (tab === 'new') {
-    fetch(API_BASE + '/api/v1/vendors/service/me/available-jobs', { headers: headers })
+    RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/available-jobs', { headers: headers })
       .then(function(r) { return r.json(); })
       .then(function(res) {
         var jobs = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -14314,7 +14313,7 @@ function _ppLoadJobs(tab) {
       }).catch(function() { list.innerHTML = _ppEmpty('📋', 'No new jobs', 'Stay online to receive job requests'); });
     return;
   }
-  fetch(API_BASE + '/api/v1/vendors/service/me/jobs', { headers: headers })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/jobs', { headers: headers })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var jobs = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -14328,13 +14327,13 @@ function _ppLoadJobs(tab) {
 }
 
 function _ppLoadEarnings() {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   if (!token) return;
   var headers = { 'Authorization': 'Bearer ' + token };
   // Wallet Balance shown here must be the partner's own ledger balance (same source
   // vendor.html's wallet-banner uses), not /wallet/balance — that's the unrelated
   // customer wallet and was showing partners the wrong number entirely.
-  fetch(API_BASE + '/api/v1/vendors/service/me/earnings', { headers: headers })
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/earnings', { headers: headers })
     .then(function(r) { return r.json(); })
     .then(function(res) {
       var d = (res && res.data) ? res.data : res;
@@ -14394,8 +14393,8 @@ function _ppEmpty(icon, title, sub) {
 }
 
 window.ppAcceptJob = function(id) {
-  var token = localStorage.getItem('pr_token');
-  fetch(API_BASE + '/api/v1/vendors/service/me/jobs/' + id + '/accept', {
+  var token = RemontPartnerAuth.getToken();
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/service/me/jobs/' + id + '/accept', {
     method: 'POST', headers: { 'Authorization': 'Bearer ' + token }
   }).then(function(r) { if (!r.ok) throw new Error(); return r.json(); })
     .then(function() { showToast('Job accepted! ✓', 'success'); _ppLoadJobs('new'); _ppLoadDashboard(); })
@@ -14441,12 +14440,12 @@ window.ppCall = function(id, phone) {
 };
 
 window.ppRequestWithdrawal = function() {
-  var token = localStorage.getItem('pr_token');
+  var token = RemontPartnerAuth.getToken();
   var amountStr = prompt('Amount to withdraw (₹):');
   if (!amountStr) return;
   var amount = Number(amountStr);
   if (!amount || amount <= 0) { showToast('Enter a valid amount', 'error'); return; }
-  fetch(API_BASE + '/api/v1/vendors/withdrawals', {
+  RemontPartnerAuth.authFetch(API_BASE + '/api/v1/vendors/withdrawals', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
     body: JSON.stringify({ amount: amount })
   }).then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error((d && d.message) || 'Request failed'); return d; }); })
@@ -14456,7 +14455,8 @@ window.ppRequestWithdrawal = function() {
 
 window.ppLogout = function() {
   if (!confirm('Logout from partner portal?')) return;
-  localStorage.removeItem('pr_token');
+  RemontPartnerAuth.revokeOnServer();
+  RemontPartnerAuth.clearSession();
   _partnerData = null;
   closePartnerPortal();
   showToast('Logged out from partner portal', 'warning');

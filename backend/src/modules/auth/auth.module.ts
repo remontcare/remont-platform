@@ -15,7 +15,7 @@ import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, Public, CurrentUser, JwtPayload, generateOtp } from '../../common';
 import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
 import {
-  wantsCookie, readRefreshCookie, setRefreshCookie, clearRefreshCookie, jwtExpiry,
+  cookieNameFor, readRefreshCookie, setRefreshCookie, clearRefreshCookie, jwtExpiry, REFRESH_COOKIE,
 } from './refresh-cookie';
 import { RotationGrace, IssuedPair } from './rotation-grace';
 
@@ -347,8 +347,9 @@ export class AuthService {
  * Apps (no X-Remont-Session header): body unchanged.
  */
 export function deliverRefreshToken<T extends { refreshToken?: string }>(req: Request, res: Response, body: T): T {
-  if (!wantsCookie(req) || !body.refreshToken) return body;
-  setRefreshCookie(res, body.refreshToken, jwtExpiry(body.refreshToken));
+  const name = cookieNameFor(req);
+  if (!name || !body.refreshToken) return body;
+  setRefreshCookie(res, body.refreshToken, jwtExpiry(body.refreshToken), name);
   const { refreshToken: _omit, ...rest } = body;
   return rest as T;
 }
@@ -376,7 +377,8 @@ export class AuthController {
     try {
       return deliverRefreshToken(req, res, await this.auth.refresh(token, req));
     } catch (err) {
-      if (err instanceof UnauthorizedException && wantsCookie(req)) clearRefreshCookie(res);
+      const name = cookieNameFor(req);
+      if (err instanceof UnauthorizedException && name) clearRefreshCookie(res, name);
       throw err;
     }
   }
@@ -384,7 +386,7 @@ export class AuthController {
   @Public() @Post('logout')
   async logout(@Body() dto: LogoutDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const token = dto.refreshToken || readRefreshCookie(req);
-    clearRefreshCookie(res);
+    clearRefreshCookie(res, cookieNameFor(req) ?? REFRESH_COOKIE);
     return token ? this.auth.logout(token) : { message: 'Logged out' };
   }
 

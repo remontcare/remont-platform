@@ -199,3 +199,39 @@ describe('AuthController cookie mode', () => {
     expect(readRefreshCookie({ headers: { cookie: 'x=1;remont_rt=abc' } } as any)).toBe('abc');
   });
 });
+
+describe('partner widget session is kept apart from the customer session', () => {
+  const partnerReq = (extra: any = {}) => ({ headers: { 'x-remont-session': 'partner-cookie', 'user-agent': 'jest', ...extra }, ip: '1.1.1.1' }) as any;
+
+  it('partner login sets remont_prt and leaves remont_rt alone', async () => {
+    const { service } = setup();
+    const pair = await login(service);
+    jest.spyOn(service, 'verifyOtp').mockResolvedValue({ user: { id: 'u1' }, ...pair } as any);
+    const res = fakeRes();
+    const body: any = await new AuthController(service).verifyOtp({} as any, partnerReq(), res);
+    expect(body.refreshToken).toBeUndefined();
+    expect(res.cookies['remont_prt'].value).toBe(pair.refreshToken);
+    expect(res.cookies[REFRESH_COOKIE]).toBeUndefined();
+  });
+
+  it('partner refresh reads only remont_prt, even when a customer cookie is present', async () => {
+    const { service } = setup();
+    const customer = await login(service);
+    const partner = await login(service);
+    const res = fakeRes();
+    await new AuthController(service).refresh({}, partnerReq({ cookie: `remont_rt=${customer.refreshToken}; remont_prt=${partner.refreshToken}` }), res);
+    expect(res.cookies['remont_prt'].value).toBeTruthy();
+    expect(res.cookies[REFRESH_COOKIE]).toBeUndefined();
+    // the customer's token was not spent
+    const again = await service.refresh(customer.refreshToken, req);
+    expect(again.accessToken).toBeTruthy();
+  });
+
+  it('partner logout clears only remont_prt', async () => {
+    const { service } = setup();
+    const partner = await login(service);
+    const res = fakeRes();
+    await new AuthController(service).logout({}, partnerReq({ cookie: `remont_prt=${partner.refreshToken}` }), res);
+    expect(res.cleared).toEqual(['remont_prt']);
+  });
+});

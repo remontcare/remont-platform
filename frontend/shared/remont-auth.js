@@ -2,20 +2,19 @@
  * One OTP-based login flow, one token/session model, used by every portal
  * (customer site, vendor.html, seller.html, admin, delivery, corporate, crm).
  * Replaces the old per-portal localStorage keys (remont_token, remont_admin_token,
- * pr_token, vendorAccessToken/vendorRefreshToken, sellerAccessToken).
+ * vendorAccessToken/vendorRefreshToken, sellerAccessToken).
+ *
+ * Two independent sessions are built from the same code (createSession):
+ *   RemontAuth        — customer site and every portal (remont_* keys, cookie remont_rt)
+ *   RemontPartnerAuth — the mobile partner widget on the home page (pr_* keys, cookie remont_prt),
+ *                       so a partner signing in there never replaces the customer's session.
  */
 (function (global) {
   var API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:3001' : '';
-  var KEY_ACCESS = 'remont_access_token';
-  var KEY_REFRESH = 'remont_refresh_token';
-  var KEY_USER = 'remont_user';
   // Same-origin API (the live site, via the Vercel /api rewrite): the refresh token lives in an
   // httpOnly cookie the server sets, never in localStorage. Local dev (API on :3001, another
   // origin) keeps the old body-token flow.
   var COOKIE_MODE = API_BASE === '';
-  var SESSION_HEADERS = COOKIE_MODE
-    ? { 'Content-Type': 'application/json', 'X-Remont-Session': 'cookie' }
-    : { 'Content-Type': 'application/json' };
 
   var PORTAL_BY_ROLE = {
     CUSTOMER: '/',
@@ -28,13 +27,23 @@
     SUPER_ADMIN: '/admin/dashboard.html',
   };
 
+  // (The body below is not re-indented, to keep this change's diff readable.)
+  function createSession(cfg) {
+  var KEY_ACCESS = cfg.keys.access;
+  var KEY_REFRESH = cfg.keys.refresh;
+  var KEY_USER = cfg.keys.user;
+  var SESSION_HEADERS = COOKIE_MODE
+    ? { 'Content-Type': 'application/json', 'X-Remont-Session': cfg.cookieMode }
+    : { 'Content-Type': 'application/json' };
+  var notifications = cfg.notifications ? global.RemontNotifications : null;
+
   // One-time move of the pre-RemontAuth key: a visitor who signed in before it existed keeps their
   // session (copied into the canonical key) instead of being signed out; the old key is then gone.
-  try {
-    var legacyToken = localStorage.getItem('remont_token');
+  if (cfg.legacyKey) try {
+    var legacyToken = localStorage.getItem(cfg.legacyKey);
     if (legacyToken) {
       if (!localStorage.getItem(KEY_ACCESS)) localStorage.setItem(KEY_ACCESS, legacyToken);
-      localStorage.removeItem('remont_token');
+      localStorage.removeItem(cfg.legacyKey);
     }
   } catch (e) { /* storage blocked: nothing to migrate */ }
 
@@ -53,7 +62,7 @@
     // Optional — only present on portals that also load remont-notifications.js.
     // Kept as a runtime existence check (not an import) so this file stays
     // independent of the notification engine, same as every other module boundary.
-    if (data.accessToken && global.RemontNotifications) global.RemontNotifications.onLogin(data.accessToken);
+    if (data.accessToken && notifications) notifications.onLogin(data.accessToken);
   }
 
   function clearSession() {
@@ -125,9 +134,9 @@
 
   function logout() {
     revokeOnServer();
-    if (global.RemontNotifications) global.RemontNotifications.onLogout();
+    if (notifications) notifications.onLogout();
     clearSession();
-    window.location.replace('/');
+    if (cfg.afterLogout) window.location.replace(cfg.afterLogout);
   }
 
   /** Whether a 401 is worth a refresh attempt (portals that keep their own API helper use this). */
@@ -142,9 +151,9 @@
       }).catch(function () {})
       : Promise.resolve();
     return req.then(function () {
-      if (global.RemontNotifications) global.RemontNotifications.onLogout();
+      if (notifications) notifications.onLogout();
       clearSession();
-      window.location.replace('/');
+      if (cfg.afterLogout) window.location.replace(cfg.afterLogout);
     });
   }
 
@@ -247,7 +256,7 @@
     window.location.href = PORTAL_BY_ROLE[role] || '/';
   }
 
-  global.RemontAuth = {
+  return {
     getToken: getToken,
     getRefreshToken: getRefreshToken,
     getUser: getUser,
@@ -266,4 +275,17 @@
     clearSession: clearSession,
     PORTAL_BY_ROLE: PORTAL_BY_ROLE,
   };
+  }
+
+  global.RemontAuth = createSession({
+    keys: { access: 'remont_access_token', refresh: 'remont_refresh_token', user: 'remont_user' },
+    cookieMode: 'cookie',
+    legacyKey: 'remont_token',
+    notifications: true,
+    afterLogout: '/',
+  });
+  global.RemontPartnerAuth = createSession({
+    keys: { access: 'pr_token', refresh: 'pr_refresh_token', user: 'pr_user' },
+    cookieMode: 'partner-cookie',
+  });
 })(window);
