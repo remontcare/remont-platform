@@ -22,16 +22,24 @@ function store(initial) {
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
 
 // `server(url, opts)` returns a response object or throws (network failure).
-function load(initial, server) {
+// hostname 'www.remontindia.com' = live site (same-origin API → cookie mode); 'localhost' = dev
+// (API on :3001 → refresh token in the body, as before). Timers are queued, run by flush().
+function load(initial, server, hostname = 'www.remontindia.com') {
   const localStorage = store(initial);
   const calls = [];
+  const timers = [];
   const fetch = async (url, opts = {}) => {
-    calls.push({ url, auth: opts.headers && (opts.headers.Authorization || opts.headers.authorization), body: opts.body });
+    calls.push({
+      url, auth: opts.headers && (opts.headers.Authorization || opts.headers.authorization), body: opts.body,
+      mode: opts.headers && opts.headers['X-Remont-Session'], keepalive: opts.keepalive,
+    });
     return server(url, opts, calls);
   };
-  const window = { location: { hostname: 'www.remontindia.com', replace() {} } };
-  vm.runInNewContext(SRC, { window, localStorage, fetch, Headers: undefined, Promise, JSON, Object, Error, Array });
-  return { auth: window.RemontAuth, localStorage, calls };
+  const window = { location: { hostname, replace() {} } };
+  const setTimeout = (fn) => { timers.push(fn); };
+  vm.runInNewContext(SRC, { window, localStorage, fetch, setTimeout, Headers: undefined, Promise, JSON, Object, Error, Array });
+  const flush = async () => { while (timers.length) timers.shift()(); for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  return { auth: window.RemontAuth, localStorage, calls, flush };
 }
 const SESSION = { remont_access_token: 'A1', remont_refresh_token: 'R1', remont_user: '{"id":"u1"}' };
 const rotate = (url, opts) => {
@@ -126,4 +134,67 @@ test('apiFetch: refresh rejected → "Session expired"; no internet → error bu
   const b = load(SESSION, (url) => { if (url.endsWith('/auth/refresh')) throw new TypeError('offline'); return json(401, {}); });
   await assert.rejects(b.auth.apiFetch('/users/me'));
   assert.equal(b.auth.getToken(), 'A1');
+});
+
+// ── Stage (b): refresh token in the httpOnly cookie ──
+
+test('cookie mode: login asks for the cookie and keeps no refresh token in localStorage', async () => {
+  const { auth, localStorage, calls } = load({}, () => json(200, { data: { accessToken: 'A1', user: { id: 'u1' } } }));
+  await auth.verifyOtp('+919425442156', '123456');
+  assert.equal(calls[0].mode, 'cookie');
+  assert.equal(localStorage.getItem('remont_access_token'), 'A1');
+  assert.equal(localStorage.getItem('remont_refresh_token'), null);
+});
+
+test('cookie mode: refresh with no local token sends an empty body (the browser adds the cookie)', async () => {
+  const { auth, calls } = load({ remont_access_token: 'A1' }, (url, opts) =>
+    url.endsWith('/auth/refresh') ? json(200, { data: { accessToken: 'A2' } })
+      : opts.headers.Authorization === 'Bearer A2' ? json(200, {}) : json(401, {}));
+  const res = await auth.authFetch('/x', { headers: { Authorization: 'Bearer A1' } });
+  assert.equal(res.status, 200);
+  const r = calls.find((c) => c.url.endsWith('/auth/refresh'));
+  assert.equal(r.body, '{}');
+  assert.equal(r.mode, 'cookie');
+  assert.equal(auth.getToken(), 'A2');
+});
+
+test('existing visitor: the localStorage refresh token is moved into the cookie once, in the background', async () => {
+  const ctx = load(SESSION, (url) => json(200, { data: { accessToken: 'A2' } }));
+  assert.equal(ctx.calls.length, 0); // nothing before the page finishes loading
+  await ctx.flush();
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.calls[0].body, JSON.stringify({ refreshToken: 'R1' }));
+  assert.equal(ctx.calls[0].mode, 'cookie');
+  assert.equal(ctx.localStorage.getItem('remont_refresh_token'), null);
+  assert.equal(ctx.auth.getToken(), 'A2');
+  assert.equal(ctx.localStorage.getItem('remont_user'), '{"id":"u1"}');
+});
+
+test('existing visitor offline during the move: nothing lost, tried again next visit', async () => {
+  const ctx = load(SESSION, () => { throw new TypeError('offline'); });
+  await ctx.flush();
+  assert.equal(ctx.localStorage.getItem('remont_refresh_token'), 'R1');
+  assert.equal(ctx.auth.getToken(), 'A1');
+});
+
+test('cookie-mode logout tells the server even with no local token, and survives navigation', async () => {
+  const { auth, calls } = load({ remont_access_token: 'A1' }, () => json(200, {}));
+  await auth.revokeOnServer();
+  assert.equal(calls[0].url, '/api/v1/auth/logout');
+  assert.equal(calls[0].mode, 'cookie');
+  assert.equal(calls[0].keepalive, true);
+  assert.equal(auth.canRefresh(), true);
+});
+
+test('local dev (API on another origin): body-token flow unchanged, no cookie header, no background move', async () => {
+  const ctx = load(SESSION, (url) => json(200, { data: { accessToken: 'A2', refreshToken: 'R2' } }), 'localhost');
+  await ctx.flush();
+  assert.equal(ctx.calls.length, 0);
+  await ctx.auth.refresh();
+  assert.equal(ctx.calls[0].mode, undefined);
+  assert.equal(ctx.calls[0].body, JSON.stringify({ refreshToken: 'R1' }));
+  assert.equal(ctx.auth.getRefreshToken(), 'R2');
+  const none = load({ remont_access_token: 'A1' }, () => json(200, {}), 'localhost');
+  await assert.rejects(none.auth.refresh(), /No refresh token/);
+  assert.equal(none.auth.canRefresh(), false);
 });

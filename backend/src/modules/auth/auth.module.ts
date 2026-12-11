@@ -1,5 +1,5 @@
 import {
-  Module, Injectable, Controller, Post, Get, Body, Req, UseGuards, BadRequestException, UnauthorizedException, Logger,
+  Module, Injectable, Controller, Post, Get, Body, Req, Res, UseGuards, BadRequestException, UnauthorizedException, Logger,
 } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule, PassportStrategy } from '@nestjs/passport';
@@ -8,12 +8,16 @@ import { Throttle } from '@nestjs/throttler';
 import { IsString, IsPhoneNumber, IsOptional, IsEnum, IsEmail, Length } from 'class-validator';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { createHash, randomUUID } from 'crypto';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { UserRole, Language, Platform, AuthAction } from '@prisma/client';
 
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, Public, CurrentUser, JwtPayload, generateOtp } from '../../common';
 import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
+import {
+  wantsCookie, readRefreshCookie, setRefreshCookie, clearRefreshCookie, jwtExpiry,
+} from './refresh-cookie';
+import { RotationGrace, IssuedPair } from './rotation-grace';
 
 // Roles a caller may request for a brand-new account through the public OTP
 // endpoint. ADMIN/SUPER_ADMIN/DELIVERY_PARTNER/CORPORATE_USER/CRM_AGENT can
@@ -49,11 +53,12 @@ export class VerifyOtpDto {
   @IsOptional() @IsEnum(UserRole) role?: UserRole;
   @IsOptional() @IsEnum(Platform) platform?: Platform;
 }
+// refreshToken is optional: the website sends it in the httpOnly cookie instead (see refresh-cookie.ts).
 export class RefreshTokenDto {
-  @IsString() refreshToken: string;
+  @IsOptional() @IsString() refreshToken?: string;
 }
 export class LogoutDto {
-  @IsString() refreshToken: string;
+  @IsOptional() @IsString() refreshToken?: string;
 }
 
 // ─── JWT Strategy ───
@@ -87,6 +92,7 @@ function clientIp(req: Request): string | undefined {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly grace = new RotationGrace();
   constructor(
     private prisma: PrismaService,
     private jwt: JwtService,
@@ -243,15 +249,32 @@ export class AuthService {
 
     const session = await this.prisma.refreshSession.findUnique({ where: { tokenId: payload.jti } });
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
-    if (!session || session.revokedAt || session.expiresAt < new Date() || session.tokenHash !== tokenHash) {
+    if (!session || session.expiresAt < new Date() || session.tokenHash !== tokenHash) {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
-    if (!user) throw new UnauthorizedException();
+    // Same token again within 30 s of its rotation (another tab / a parallel request): hand back
+    // the pair that rotation produced, as long as that new session is still live.
+    const recent = this.grace.get(session.tokenId);
+    if (recent) {
+      const pair = await recent.pair;
+      const next = await this.prisma.refreshSession.findUnique({ where: { tokenId: await recent.newTokenId } });
+      if (!next || next.revokedAt || next.expiresAt < new Date()) throw new UnauthorizedException('Invalid refresh token');
+      return pair;
+    }
+    if (session.revokedAt) throw new UnauthorizedException('Invalid refresh token');
 
-    await this.prisma.refreshSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
-    return this.issueTokens(user.id, user.phone, user.role, session.platform, req);
+    // Registered synchronously (no await between the check above and here), so a parallel call
+    // for the same token waits for this rotation instead of starting a second one.
+    return this.grace.start(session.tokenId, async () => {
+      const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+      if (!user) throw new UnauthorizedException();
+      const revoked = await this.prisma.refreshSession.updateMany({
+        where: { id: session.id, revokedAt: null }, data: { revokedAt: new Date() },
+      });
+      if (revoked.count === 0) throw new UnauthorizedException('Invalid refresh token');
+      return this.issueTokensWithId(user.id, user.phone, user.role, session.platform, req);
+    });
   }
 
   async logout(refreshToken: string) {
@@ -290,6 +313,12 @@ export class AuthService {
   }
 
   private async issueTokens(userId: string, phone: string, role: UserRole, platform: Platform, req: Request) {
+    return (await this.issueTokensWithId(userId, phone, role, platform, req)).pair;
+  }
+
+  private async issueTokensWithId(
+    userId: string, phone: string, role: UserRole, platform: Platform, req: Request,
+  ): Promise<{ pair: IssuedPair; newTokenId: string }> {
     const jti = randomUUID();
     const payload = { sub: userId, phone, role };
     const accessToken = await this.jwt.signAsync(payload);
@@ -309,8 +338,19 @@ export class AuthService {
       },
     });
 
-    return { accessToken, refreshToken, tokenType: 'Bearer' };
+    return { pair: { accessToken, refreshToken, tokenType: 'Bearer' }, newTokenId: jti };
   }
+}
+
+/**
+ * Website (cookie mode): move the refresh token from the JSON body into the httpOnly cookie.
+ * Apps (no X-Remont-Session header): body unchanged.
+ */
+export function deliverRefreshToken<T extends { refreshToken?: string }>(req: Request, res: Response, body: T): T {
+  if (!wantsCookie(req) || !body.refreshToken) return body;
+  setRefreshCookie(res, body.refreshToken, jwtExpiry(body.refreshToken));
+  const { refreshToken: _omit, ...rest } = body;
+  return rest as T;
 }
 
 // ─── Controller ───
@@ -323,13 +363,30 @@ export class AuthController {
   sendOtp(@Body() dto: SendOtpDto, @Req() req: Request) { return this.auth.sendOtp(dto, req); }
 
   @Public() @Throttle({ default: { limit: 5, ttl: 60_000 } }) @Post('verify-otp')
-  verifyOtp(@Body() dto: VerifyOtpDto, @Req() req: Request) { return this.auth.verifyOtp(dto, req); }
+  async verifyOtp(@Body() dto: VerifyOtpDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return deliverRefreshToken(req, res, await this.auth.verifyOtp(dto, req));
+  }
 
+  // Body token first (apps, and a website visitor's one-time move from localStorage to the
+  // cookie), else the cookie. A refused cookie is cleared so the browser stops sending it.
   @Public() @Post('refresh')
-  refresh(@Body() dto: RefreshTokenDto, @Req() req: Request) { return this.auth.refresh(dto.refreshToken, req); }
+  async refresh(@Body() dto: RefreshTokenDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const token = dto.refreshToken || readRefreshCookie(req);
+    if (!token) throw new UnauthorizedException('No refresh token');
+    try {
+      return deliverRefreshToken(req, res, await this.auth.refresh(token, req));
+    } catch (err) {
+      if (err instanceof UnauthorizedException && wantsCookie(req)) clearRefreshCookie(res);
+      throw err;
+    }
+  }
 
   @Public() @Post('logout')
-  logout(@Body() dto: LogoutDto) { return this.auth.logout(dto.refreshToken); }
+  async logout(@Body() dto: LogoutDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const token = dto.refreshToken || readRefreshCookie(req);
+    clearRefreshCookie(res);
+    return token ? this.auth.logout(token) : { message: 'Logged out' };
+  }
 
   @UseGuards(JwtAuthGuard) @ApiBearerAuth() @Post('logout-all')
   logoutAll(@CurrentUser() user: JwtPayload) { return this.auth.logoutAll(user.sub); }

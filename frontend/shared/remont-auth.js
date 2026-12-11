@@ -9,6 +9,13 @@
   var KEY_ACCESS = 'remont_access_token';
   var KEY_REFRESH = 'remont_refresh_token';
   var KEY_USER = 'remont_user';
+  // Same-origin API (the live site, via the Vercel /api rewrite): the refresh token lives in an
+  // httpOnly cookie the server sets, never in localStorage. Local dev (API on :3001, another
+  // origin) keeps the old body-token flow.
+  var COOKIE_MODE = API_BASE === '';
+  var SESSION_HEADERS = COOKIE_MODE
+    ? { 'Content-Type': 'application/json', 'X-Remont-Session': 'cookie' }
+    : { 'Content-Type': 'application/json' };
 
   var PORTAL_BY_ROLE = {
     CUSTOMER: '/',
@@ -41,6 +48,7 @@
   function storeSession(data) {
     if (data.accessToken) localStorage.setItem(KEY_ACCESS, data.accessToken);
     if (data.refreshToken) localStorage.setItem(KEY_REFRESH, data.refreshToken);
+    else if (COOKIE_MODE && data.accessToken) localStorage.removeItem(KEY_REFRESH); // now in the cookie
     if (data.user) localStorage.setItem(KEY_USER, JSON.stringify(data.user));
     // Optional — only present on portals that also load remont-notifications.js.
     // Kept as a runtime existence check (not an import) so this file stays
@@ -78,7 +86,7 @@
     var body = Object.assign({ phone: phone, otp: otp, platform: 'WEB' }, extra || {});
     return fetch(API_BASE + '/api/v1/auth/verify-otp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: SESSION_HEADERS,
       body: JSON.stringify(body),
     }).then(unwrap).then(function (data) {
       storeSession(data);
@@ -86,32 +94,44 @@
     });
   }
 
+  // Cookie mode: the browser sends the cookie by itself. A visitor who signed in before the
+  // cookie existed still has the token in localStorage: it is sent once in the body, the server
+  // answers with the cookie, and the localStorage copy is removed (no forced logout).
   function refresh() {
     var rt = getRefreshToken();
-    if (!rt) return Promise.reject(new Error('No refresh token'));
+    if (!rt && !COOKIE_MODE) return Promise.reject(new Error('No refresh token'));
     return fetch(API_BASE + '/api/v1/auth/refresh', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: rt }),
+      headers: SESSION_HEADERS,
+      body: JSON.stringify(rt ? { refreshToken: rt } : {}),
     }).then(unwrap).then(function (data) {
       storeSession(data);
       return data;
     });
   }
 
-  function logout() {
+  // Ends this device's session on the server (cookie and/or legacy body token) and clears the
+  // cookie. keepalive: the request survives the page navigating away right after.
+  function revokeOnServer() {
     var rt = getRefreshToken();
+    if (!rt && !COOKIE_MODE) return Promise.resolve();
+    return fetch(API_BASE + '/api/v1/auth/logout', {
+      method: 'POST',
+      headers: SESSION_HEADERS,
+      body: JSON.stringify(rt ? { refreshToken: rt } : {}),
+      keepalive: true,
+    }).catch(function () {});
+  }
+
+  function logout() {
+    revokeOnServer();
     if (global.RemontNotifications) global.RemontNotifications.onLogout();
     clearSession();
-    if (rt) {
-      fetch(API_BASE + '/api/v1/auth/logout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: rt }),
-      }).catch(function () {});
-    }
     window.location.replace('/');
   }
+
+  /** Whether a 401 is worth a refresh attempt (portals that keep their own API helper use this). */
+  function canRefresh() { return COOKIE_MODE ? !!(getToken() || getRefreshToken()) : !!getRefreshToken(); }
 
   function logoutAllDevices() {
     var token = getToken();
@@ -217,6 +237,12 @@
       });
   }
 
+  // One-time move for visitors who signed in before the cookie: swap the localStorage refresh
+  // token for the cookie now, in the background. Offline or a server error: try again next visit.
+  if (COOKIE_MODE && getRefreshToken()) {
+    setTimeout(function () { refreshOnce().catch(function () {}); }, 0);
+  }
+
   function redirectToPortal(role) {
     window.location.href = PORTAL_BY_ROLE[role] || '/';
   }
@@ -233,6 +259,8 @@
     logoutAllDevices: logoutAllDevices,
     apiFetch: apiFetch,
     authFetch: authFetch,
+    revokeOnServer: revokeOnServer,
+    canRefresh: canRefresh,
     redirectToPortal: redirectToPortal,
     storeSession: storeSession,
     clearSession: clearSession,

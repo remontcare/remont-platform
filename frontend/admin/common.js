@@ -7,6 +7,11 @@
  */
 var API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:3001' : '';
 
+// Same-origin (live site): refresh token is in the httpOnly cookie (see shared/remont-auth.js).
+var ADMIN_COOKIE_MODE = API_BASE === '';
+var ADMIN_SESSION_HEADERS = ADMIN_COOKIE_MODE
+  ? { 'Content-Type': 'application/json', 'X-Remont-Session': 'cookie' }
+  : { 'Content-Type': 'application/json' };
 function getToken() { return localStorage.getItem('remont_access_token'); }
 function getRefreshToken() { return localStorage.getItem('remont_refresh_token'); }
 function getAdminUser() {
@@ -32,10 +37,10 @@ function requireAuth() {
 
 function logout() {
   var rt = getRefreshToken();
-  if (rt) {
+  if (rt || ADMIN_COOKIE_MODE) {
     fetch(API_BASE + '/api/v1/auth/logout', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: rt }),
+      method: 'POST', headers: ADMIN_SESSION_HEADERS, keepalive: true,
+      body: JSON.stringify(rt ? { refreshToken: rt } : {}),
     }).catch(function(){});
   }
   localStorage.removeItem('remont_access_token');
@@ -46,15 +51,16 @@ function logout() {
 
 function _refreshAdminToken() {
   var rt = getRefreshToken();
-  if (!rt) return Promise.reject(new Error('No refresh token'));
+  if (!rt && !ADMIN_COOKIE_MODE) return Promise.reject(new Error('No refresh token'));
   return fetch(API_BASE + '/api/v1/auth/refresh', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken: rt }),
+    method: 'POST', headers: ADMIN_SESSION_HEADERS,
+    body: JSON.stringify(rt ? { refreshToken: rt } : {}),
   }).then(function(r){ return r.json(); }).then(function(d){
     var payload = d && d.data !== undefined ? d.data : d;
     if (!payload || !payload.accessToken) throw new Error('Refresh failed');
     localStorage.setItem('remont_access_token', payload.accessToken);
-    localStorage.setItem('remont_refresh_token', payload.refreshToken);
+    if (payload.refreshToken) localStorage.setItem('remont_refresh_token', payload.refreshToken);
+    else localStorage.removeItem('remont_refresh_token'); // now in the httpOnly cookie
     return payload;
   });
 }
@@ -64,7 +70,7 @@ function api(method, path, body, _isRetry) {
   var opts = { method: method.toUpperCase(), headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token } };
   if (body !== undefined) opts.body = JSON.stringify(body);
   return fetch(API_BASE + '/api/v1' + path, opts).then(function(r) {
-    if (r.status === 401 && !_isRetry && getRefreshToken()) {
+    if (r.status === 401 && !_isRetry && (getRefreshToken() || ADMIN_COOKIE_MODE)) {
       return _refreshAdminToken().then(function(){
         return api(method, path, body, true);
       }).catch(function(){ logout(); });

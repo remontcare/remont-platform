@@ -672,7 +672,7 @@ function apiFetch(path, opts, _isRetry){
   var fetchOpts = {method: opts.method||'GET', headers: headers};
   if (opts.body) fetchOpts.body = opts.body;
   return fetch(API_BASE + '/api/v1' + path, fetchOpts).then(function(res){
-    if (res.status === 401 && !_isRetry && refreshTok) {
+    if (res.status === 401 && !_isRetry && RemontAuth.canRefresh()) {
       return RemontAuth.refresh().then(function(){
         accessToken = RemontAuth.getToken(); refreshTok = RemontAuth.getRefreshToken();
         return apiFetch(path, opts, true);
@@ -799,6 +799,7 @@ function enterDashboard(){
 function showScreen(id){document.querySelectorAll('.screen').forEach(function(s){s.classList.remove('active')});document.getElementById(id).classList.add('active');}
 function doLogout(){
   accessToken=null; refreshTok=null; sellerProfile=null;
+  RemontAuth.revokeOnServer();
   RemontAuth.clearSession();
   showScreen('screen-login');
   document.getElementById('login-phone-step').style.display='block';
@@ -922,7 +923,7 @@ function loadStockReport(){
 function downloadReport(kind, format, _isRetry){
   var errEl = document.getElementById('rp-' + kind + '-err'); errEl.textContent = '';
   fetch(API_BASE + '/api/v1' + reportQuery(kind, format), { headers: { 'Authorization': 'Bearer ' + accessToken } }).then(function(r){
-    if (r.status === 401 && !_isRetry && refreshTok) {
+    if (r.status === 401 && !_isRetry && RemontAuth.canRefresh()) {
       return RemontAuth.refresh().then(function(){ accessToken = RemontAuth.getToken(); refreshTok = RemontAuth.getRefreshToken(); downloadReport(kind, format, true); });
     }
     if (!r.ok) return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error((d && d.message) || 'Could not download the report'); });
@@ -1231,7 +1232,7 @@ function uploadProductPhoto(file, _isRetry){
     headers: accessToken ? { 'Authorization': 'Bearer ' + accessToken } : {},
     body: fd,
   }).then(function(res){
-    if (res.status === 401 && !_isRetry && refreshTok) {
+    if (res.status === 401 && !_isRetry && RemontAuth.canRefresh()) {
       return RemontAuth.refresh().then(function(){
         accessToken = RemontAuth.getToken(); refreshTok = RemontAuth.getRefreshToken();
         return uploadProductPhoto(file, true);
