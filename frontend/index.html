@@ -6861,7 +6861,7 @@ window.RemontMedia = (function () {
   // for regular checkout (launchRazorpay), just against the AMC endpoints. Requires login
   // since /amc/subscribe is JWT-guarded; openAuthModal() handles that with a resume callback.
   function subscribeAmc(planId, btn) {
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     if (!token) { openAuthModal(function () { subscribeAmc(planId, btn); }); return; }
     var origText = btn.textContent;
     btn.disabled = true; btn.textContent = 'Processing…';
@@ -7238,7 +7238,7 @@ window.RemontMedia = (function () {
     // no-op; otherwise openAuthModal() shows a quick phone+OTP step and, on successful
     // verification, automatically re-runs this exact call (same captured `event` —
     // calling preventDefault() on it again is harmless) to continue the upload+submit.
-    if (_quotePhotoFile && !localStorage.getItem('remont_token')) {
+    if (_quotePhotoFile && !RemontAuth.getToken()) {
       openAuthModal(function () { submitQuotation(event); });
       return;
     }
@@ -7292,8 +7292,8 @@ window.RemontMedia = (function () {
           fd.append('file', _quotePhotoFile);
           // The auth gate above guarantees a token is present whenever _quotePhotoFile is
           // set — this endpoint now requires it (401 without it).
-          const token = localStorage.getItem('remont_token');
-          return fetch('/api/v1/uploads/lead-photo', {
+          const token = RemontAuth.getToken();
+          return RemontAuth.authFetch('/api/v1/uploads/lead-photo', {
             method: 'POST',
             headers: token ? { 'Authorization': 'Bearer ' + token } : {},
             body: fd,
@@ -7931,9 +7931,9 @@ window.RemontMedia = (function () {
     LocationService.save(data);
 
     // If logged in with real token, save to user addresses
-    var token = localStorage.getItem('remont_token') || '';
+    var token = RemontAuth.getToken() || '';
     if (token && !token.startsWith('dev-token') && address) {
-      fetch(API_BASE + '/api/v1/users/me/addresses', {
+      RemontAuth.authFetch(API_BASE + '/api/v1/users/me/addresses', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
         body: JSON.stringify({ ...data, label: 'Primary', locationSource: data.source, isDefault: true }),
@@ -7965,10 +7965,10 @@ window.RemontMedia = (function () {
   })();
 
   function apiPost(path, body) {
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     var headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch(API_BASE + path, {
+    return RemontAuth.authFetch(API_BASE + path, {
       method: 'POST',
       headers: headers,
       body: JSON.stringify(body)
@@ -7979,10 +7979,10 @@ window.RemontMedia = (function () {
   }
 
   function apiPatch(path, body) {
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     var headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch(API_BASE + path, {
+    return RemontAuth.authFetch(API_BASE + path, {
       method: 'PATCH',
       headers: headers,
       body: JSON.stringify(body)
@@ -8012,10 +8012,10 @@ window.RemontMedia = (function () {
   }
 
   function apiGet(path) {
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     var headers = {};
     if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch(API_BASE + path, { headers: headers }).then(function(res) {
+    return RemontAuth.authFetch(API_BASE + path, { headers: headers }).then(function(res) {
       if (!res.ok) throw new Error(res.status);
       return res.json();
     });
@@ -8330,13 +8330,13 @@ window.RemontMedia = (function () {
     });
     // Signed in, the assistant can look up this customer's own bookings. An expired token is
     // rejected (401) rather than ignored, so the message is retried as a guest.
-    var token = localStorage.getItem('remont_access_token') || localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     var send = function (withToken) {
       var headers = { 'Content-Type': 'application/json' };
       if (withToken) headers.Authorization = 'Bearer ' + token;
       var ctl = window.AbortController ? new AbortController() : null;
       var timer = ctl && setTimeout(function () { ctl.abort(); }, 45000);
-      return fetch((API_BASE || '') + '/api/v1/ai/chat', { method: 'POST', headers: headers, body: body, signal: ctl ? ctl.signal : undefined })
+      return RemontAuth.authFetch((API_BASE || '') + '/api/v1/ai/chat', { method: 'POST', headers: headers, body: body, signal: ctl ? ctl.signal : undefined })
         .then(function (r) {
           clearTimeout(timer);
           if (r.status === 401 && withToken) return send(false);
@@ -9803,7 +9803,7 @@ window.RemontMedia = (function () {
     }
 
     // Autofill from profile if logged in
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     if (token) {
       var phone = localStorage.getItem('remont_phone') || '';
       if (phone) document.getElementById('bm-phone').value = phone;
@@ -10031,7 +10031,7 @@ window.RemontMedia = (function () {
     var msg = document.getElementById('bm-coupon-msg');
     if (!code) { showToast('Enter a coupon code', 'error'); return; }
     var price = window._bmPriceNum;
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     if (!token) {
       // Guest: can't validate coupon (requires auth) — show info
       msg.className = 'bm-coupon-msg err';
@@ -10039,7 +10039,7 @@ window.RemontMedia = (function () {
       msg.style.display = '';
       return;
     }
-    fetch(API_BASE + '/api/v1/coupons/validate', {
+    RemontAuth.authFetch(API_BASE + '/api/v1/coupons/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
       body: JSON.stringify({ code: code, orderAmount: price })
@@ -10216,10 +10216,10 @@ window.RemontMedia = (function () {
   // so a non-2xx response's parsed body is available for console logging —
   // apiPost() only ever surfaces the bare HTTP status code.
   function bmBookingRequest(payload) {
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     var headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch((API_BASE || '') + '/api/v1/orders/public/book', {
+    return RemontAuth.authFetch((API_BASE || '') + '/api/v1/orders/public/book', {
       method: 'POST', headers: headers, body: JSON.stringify(payload)
     }).then(function(res) {
       return res.text().then(function(text) {
@@ -11288,7 +11288,7 @@ var _checkoutTotalAmount = null;
 // ── OTP Auth ────────────────────────────────────────────────────────
 
 function openAccountSection() {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   if (!token) {
     openAuthModal(function() { openAccountModal(); });
   } else {
@@ -11468,12 +11468,12 @@ function _autosaveProfileFromCheckout(name, phone, address, pincode) {
   localStorage.setItem('remont_user', JSON.stringify(stored));
   localStorage.setItem('remont_phone', phone || stored.phone || '');
 
-  var token = localStorage.getItem('remont_token') || '';
+  var token = RemontAuth.getToken() || '';
   if (!token || token.startsWith('dev-token')) return; // skip API in dev mode
 
   // Save name to profile
   if (name) {
-    fetch(API_BASE + '/api/v1/users/me', {
+    RemontAuth.authFetch(API_BASE + '/api/v1/users/me', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
       body: JSON.stringify({ name: name })
@@ -11482,7 +11482,7 @@ function _autosaveProfileFromCheckout(name, phone, address, pincode) {
 
   // Save address if provided
   if (address) {
-    fetch(API_BASE + '/api/v1/users/me/addresses', {
+    RemontAuth.authFetch(API_BASE + '/api/v1/users/me/addresses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
       body: JSON.stringify({
@@ -11507,7 +11507,6 @@ function logoutAccount() {
     }).catch(function() {});
   }
   RemontAuth.clearSession();
-  localStorage.removeItem('remont_token');
   localStorage.removeItem('remont_phone');
   closeAccountModal();
   showToast('Logged out successfully', 'success');
@@ -11567,9 +11566,7 @@ function verifyOtpAuth() {
   document.getElementById('auth-msg').style.display = 'none';
   RemontAuth.verifyOtp(phone, otp).then(function(d) {
     var user = d.user || {};
-    // Mirror into the legacy keys this file's cart/checkout/wallet code reads
-    // directly throughout — RemontAuth already stored the canonical keys.
-    localStorage.setItem('remont_token', d.accessToken);
+    // RemontAuth.verifyOtp already stored the session; these two are this page's profile cache.
     localStorage.setItem('remont_phone', phone);
     localStorage.setItem('remont_user', JSON.stringify({ id: user.id, name: user.name || '', phone: user.phone || phone, email: user.email || '', role: user.role || 'CUSTOMER' }));
 
@@ -11629,10 +11626,10 @@ function openCheckoutModal() {
   // box only appeared once a balance already existed, which meant a ₹0 customer had no way
   // to ever add their first money from checkout).
   var walletBox = document.getElementById('co-wallet-box');
-  var walletToken = localStorage.getItem('remont_token');
+  var walletToken = RemontAuth.getToken();
   if (walletToken) {
     walletBox.style.display = 'block';
-    fetch((API_BASE || '') + '/api/v1/wallet/balance', { headers: { 'Authorization': 'Bearer ' + walletToken } })
+    RemontAuth.authFetch((API_BASE || '') + '/api/v1/wallet/balance', { headers: { 'Authorization': 'Bearer ' + walletToken } })
       .then(function(r) { return r.json(); })
       .then(function(d) {
         _coWalletBalance = Number((d && d.data) || 0);
@@ -11967,7 +11964,7 @@ function _coScheduleQuote(key) {
     // Signed in → the authenticated quote prices YOUR account (membership included). Guests get
     // the public quote, which never looks anyone up by phone (privacy) — a member checking out
     // as a guest sees their member discount once the order is placed.
-    var token = localStorage.getItem('remont_token');
+    var token = RemontAuth.getToken();
     // A quote that never answers must not leave the totals on "Calculating…" for ever.
     var ctl = window.AbortController ? new AbortController() : null;
     var timedOut = false;
@@ -11985,7 +11982,7 @@ function _coScheduleQuote(key) {
         inlineAddress: (b.latitude != null || b.fullAddress) ? { fullAddress: b.fullAddress || '', city: b.city, state: b.state, pincode: b.pincode, latitude: b.latitude, longitude: b.longitude } : undefined,
       });
       req = function() {
-        return fetch((API_BASE || '') + '/api/v1/master-orders/quote', {
+        return RemontAuth.authFetch((API_BASE || '') + '/api/v1/master-orders/quote', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token }, body: authBody, signal: ctl ? ctl.signal : undefined,
         }).then(function(r) { return r.status === 401 ? publicQuote() : r; }); // expired session → guest quote
       };
@@ -12406,9 +12403,9 @@ function submitCheckoutOrder() {
   // The wallet can only be spent by its logged-in owner: the server takes the account from this
   // token, never from the name/phone typed above. Without wallet use the checkout stays a guest one.
   var coHeaders = { 'Content-Type': 'application/json' };
-  var coToken = localStorage.getItem('remont_token');
+  var coToken = RemontAuth.getToken();
   if (walletAmount && coToken) coHeaders['Authorization'] = 'Bearer ' + coToken;
-  fetch((API_BASE || '') + '/api/v1/master-orders/public/checkout', {
+  RemontAuth.authFetch((API_BASE || '') + '/api/v1/master-orders/public/checkout', {
     method: 'POST',
     headers: coHeaders,
     body: JSON.stringify(payload)
@@ -12606,7 +12603,7 @@ function launchRazorpay(payment, order, totalAmount, btn, isMaster) {
 // ── Wallet Top-up ────────────────────────────────────────────────────
 
 function openWalletTopupModal() {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   if (!token) {
     if (typeof openAuthModal === 'function') { openAuthModal(function() { openWalletTopupModal(); }); }
     else showToast('Please log in to add money to your wallet', 'error');
@@ -12628,7 +12625,7 @@ function setWtAmount(v) {
 }
 
 function submitWalletTopup() {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   var amount = Number(document.getElementById('wt-amount').value);
   var msgEl = document.getElementById('wt-msg');
   msgEl.style.display = 'none';
@@ -12637,7 +12634,7 @@ function submitWalletTopup() {
   var btn = document.getElementById('wt-submit-btn');
   btn.textContent = 'Creating payment…'; btn.disabled = true;
 
-  fetch((API_BASE || '') + '/api/v1/wallet/add-money', {
+  RemontAuth.authFetch((API_BASE || '') + '/api/v1/wallet/add-money', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
     body: JSON.stringify({ amount: amount })
@@ -12661,7 +12658,7 @@ function submitWalletTopup() {
 }
 
 function _launchWalletTopupRazorpay(payment, amount, btn, msgEl) {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   function doOpen(keyId) {
     if (!keyId || keyId === 'dev') {
       btn.textContent = 'Add Money via UPI/Card →'; btn.disabled = false;
@@ -12678,7 +12675,7 @@ function _launchWalletTopupRazorpay(payment, amount, btn, msgEl) {
       order_id: payment.gatewayOrderId,
       handler: function(response) {
         btn.textContent = 'Confirming…'; btn.disabled = true;
-        fetch((API_BASE || '') + '/api/v1/wallet/confirm-payment', {
+        RemontAuth.authFetch((API_BASE || '') + '/api/v1/wallet/confirm-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
           body: JSON.stringify({
@@ -12810,7 +12807,7 @@ function closeOrderSuccessModal() {
 var _sugItems = {};
 var _sugCache = null;
 function loadOrderSuggestions(force) {
-  if (!localStorage.getItem('remont_token')) return Promise.resolve([]);
+  if (!RemontAuth.getToken()) return Promise.resolve([]);
   if (!force && _sugCache && Date.now() - _sugCache.at < 120000) return Promise.resolve(_sugCache.groups);
   return apiGet('/api/v1/catalog/suggestions/my-orders').then(function(r) {
     var d = (r && r.data) || r || {};
@@ -13126,7 +13123,7 @@ function _renderOrderCard(o) {
 
 var myOrdersPollTimer = null;
 function openMyOrdersModal() {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   if (!token) {
     openAuthModal(function() { setTimeout(openMyOrdersModal, 300); });
     return;
@@ -13431,12 +13428,12 @@ function _pdPrintWindow(title, bodyHtml) {
 function pdDownloadInvoice() {
   var orderId = _pdOrderId;
   var base = (typeof API_BASE !== 'undefined' && API_BASE) || (typeof window.API_BASE === 'string' ? window.API_BASE : '');
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   var headers = token ? { 'Authorization': 'Bearer ' + token } : {};
   // Issue the invoice if it isn't yet (idempotent; refused while the order isn't invoiceable),
   // then download the issued PDF itself — never a page rebuilt in the browser.
   apiPost('/api/v1/invoices/orders/' + orderId + '/generate', {}).catch(function() { return null; }).then(function() {
-    return fetch(base + '/api/v1/invoices/orders/' + orderId + '/pdf?docKind=ALL', { headers: headers });
+    return RemontAuth.authFetch(base + '/api/v1/invoices/orders/' + orderId + '/pdf?docKind=ALL', { headers: headers });
   }).then(function(res) {
     if (res.status === 404) throw new Error('The invoice for this booking is not issued yet — it is issued once the job is completed or the order is shipped.');
     if (!res.ok) throw new Error('Could not download the invoice (' + res.status + ')');
@@ -13507,10 +13504,10 @@ function retryPayment(orderId, totalAmount, orderNumber, btnEl, isMaster, phone)
 
 function cancelOrderFromList(orderId) {
   if (!confirm('Cancel this order?')) return;
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   var headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = 'Bearer ' + token;
-  fetch(API_BASE + '/api/v1/orders/' + orderId + '/cancel', {
+  RemontAuth.authFetch(API_BASE + '/api/v1/orders/' + orderId + '/cancel', {
     method: 'PATCH', headers: headers,
     body: JSON.stringify({ reason: 'Customer requested cancellation' })
   }).then(function(r) {
@@ -13755,8 +13752,8 @@ function _supUploadEvidence(input) {
   files.forEach(function(file) {
     var fd = new FormData();
     fd.append('file', file);
-    var token = localStorage.getItem('remont_token');
-    fetch((API_BASE || '') + '/api/v1/uploads/image', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd })
+    var token = RemontAuth.getToken();
+    RemontAuth.authFetch((API_BASE || '') + '/api/v1/uploads/image', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd })
       .then(function(r) { return r.json(); })
       .then(function(res) {
         var data = (res && res.data) ? res.data : res;
@@ -13867,10 +13864,10 @@ function _renderSupportResult(kase) {
 }
 
 function _supPost(path, body) {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   var headers = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = 'Bearer ' + token;
-  return fetch(API_BASE + path, { method: 'POST', headers: headers, body: JSON.stringify(body) })
+  return RemontAuth.authFetch(API_BASE + path, { method: 'POST', headers: headers, body: JSON.stringify(body) })
     .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { if (!r.ok) throw new Error(d.message || 'Request failed'); return d.data || d; }); });
 }
 
@@ -13889,9 +13886,9 @@ function _fmtRs(n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { max
 // Shows the customer what cancelling now would mean BEFORE they confirm (penalty rule, what was
 // paid, estimated refund) — an estimate; our team reviews and confirms the final amount.
 function requestCancellationReview(orderId, serverMessage) {
-  var token = localStorage.getItem('remont_token');
+  var token = RemontAuth.getToken();
   var headers = {}; if (token) headers['Authorization'] = 'Bearer ' + token;
-  fetch(API_BASE + '/api/v1/support/orders/' + orderId + '/cancellation-preview', { headers: headers })
+  RemontAuth.authFetch(API_BASE + '/api/v1/support/orders/' + orderId + '/cancellation-preview', { headers: headers })
     .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) { if (!r.ok) throw new Error(d.message || 'Could not load the cancellation details'); return d.data || d; }); })
     .then(function(pv) {
       if (pv.complaintOnly) { offerServiceComplaint(orderId, pv.message); return; }

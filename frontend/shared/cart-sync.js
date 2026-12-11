@@ -15,7 +15,7 @@
   var pushTimer = null;
   var applying = false;
 
-  function token() { try { return localStorage.getItem('remont_access_token') || localStorage.getItem('remont_token'); } catch (e) { return null; } }
+  function token() { try { return window.RemontAuth ? RemontAuth.getToken() : localStorage.getItem('remont_access_token'); } catch (e) { return null; } }
   function currentUserId() {
     try { return (JSON.parse(localStorage.getItem('remont_user') || 'null') || {}).id || null; } catch (e) { return null; }
   }
@@ -28,18 +28,13 @@
   function request(method, body) {
     var t = token();
     if (!t) return Promise.reject(new Error('signed out'));
-    var send = function (bearer) {
-      return fetch(API + '/cart', {
-        method: method,
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-    };
-    return send(t).then(function (res) {
-      if (res.status === 401 && window.RemontAuth && RemontAuth.refresh) {
-        return RemontAuth.refresh().then(function () { return send(token()); });
-      }
-      return res;
+    // RemontAuth.authFetch renews the session on a 401 and replays the request; no internet never
+    // signs the customer out. Pages that do not load remont-auth.js fall back to plain fetch.
+    var doFetch = (window.RemontAuth && RemontAuth.authFetch) ? RemontAuth.authFetch : fetch;
+    return doFetch(API + '/cart', {
+      method: method,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t },
+      body: body ? JSON.stringify(body) : undefined,
     }).then(function (res) {
       if (!res.ok) throw new Error('cart ' + res.status);
       return res.json();

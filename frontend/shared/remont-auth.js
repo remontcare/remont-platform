@@ -21,6 +21,16 @@
     SUPER_ADMIN: '/admin/dashboard.html',
   };
 
+  // One-time move of the pre-RemontAuth key: a visitor who signed in before it existed keeps their
+  // session (copied into the canonical key) instead of being signed out; the old key is then gone.
+  try {
+    var legacyToken = localStorage.getItem('remont_token');
+    if (legacyToken) {
+      if (!localStorage.getItem(KEY_ACCESS)) localStorage.setItem(KEY_ACCESS, legacyToken);
+      localStorage.removeItem('remont_token');
+    }
+  } catch (e) { /* storage blocked: nothing to migrate */ }
+
   function getToken() { return localStorage.getItem(KEY_ACCESS); }
   function getRefreshToken() { return localStorage.getItem(KEY_REFRESH); }
   function getUser() {
@@ -118,24 +128,91 @@
     });
   }
 
-  // Attaches the bearer token; on a 401 refreshes once and retries, otherwise
-  // clears the session. This is the refresh-retry loop the backend has always
-  // supported (POST /auth/refresh) but no client previously called.
-  function apiFetch(path, opts, _isRetry) {
+  // ── Silent session renewal ──────────────────────────────────────────────────────────────
+  // One refresh at a time per page: parallel 401s wait for the same rotation instead of each
+  // spending the (single-use) refresh token.
+  var refreshing = null;
+  function refreshOnce() {
+    if (!refreshing) {
+      refreshing = refresh().then(
+        function (d) { refreshing = null; return d; },
+        function (e) { refreshing = null; throw e; }
+      );
+    }
+    return refreshing;
+  }
+
+  // The session is over only when the server says so (401/403 from /auth/refresh) or there is
+  // no refresh token at all. No internet, a timeout or a 5xx keeps the user signed in.
+  function isDefiniteRejection(err) {
+    return !!err && (err.status === 401 || err.status === 403 || err.message === 'No refresh token');
+  }
+
+  // Called after a request sent with `usedToken` came back 401. Resolves to a fresh access token
+  // to retry with, or null (no retry). Signs the user out only on a definite rejection, and not
+  // when another tab or request has already rotated the tokens in the meantime.
+  function renewAfter401(usedToken) {
+    var current = getToken();
+    if (current && current !== usedToken) return Promise.resolve(current);
+    var rtBefore = getRefreshToken();
+    return refreshOnce().then(
+      function () { return getToken(); },
+      function (err) {
+        var latest = getToken();
+        if (latest && latest !== usedToken) return latest;
+        if (isDefiniteRejection(err) && getRefreshToken() === rtBefore) clearSession();
+        return null;
+      }
+    );
+  }
+
+  function bearerOf(headers) {
+    if (!headers) return null;
+    var v = (typeof Headers !== 'undefined' && headers instanceof Headers)
+      ? headers.get('Authorization')
+      : (headers.Authorization || headers.authorization);
+    var m = /^Bearer\s+(.+)$/.exec(v || '');
+    return m ? m[1] : null;
+  }
+
+  function withBearer(opts, token) {
+    var h = opts.headers;
+    var headers;
+    if (typeof Headers !== 'undefined' && h instanceof Headers) {
+      headers = new Headers(h);
+      headers.set('Authorization', 'Bearer ' + token);
+    } else {
+      headers = Object.assign({}, h || {});
+      delete headers.authorization;
+      headers.Authorization = 'Bearer ' + token;
+    }
+    return Object.assign({}, opts, { headers: headers });
+  }
+
+  // Drop-in for fetch() on calls that send `Authorization: Bearer …`: same arguments, same
+  // Response back. On a 401 it renews the session once and replays the request with the new
+  // token. A call sent without a bearer header is passed through untouched (it never gains one).
+  function authFetch(url, opts) {
+    opts = opts || {};
+    var used = bearerOf(opts.headers);
+    return fetch(url, opts).then(function (res) {
+      if (res.status !== 401 || !used) return res;
+      return renewAfter401(used).then(function (fresh) {
+        return fresh ? fetch(url, withBearer(opts, fresh)) : res;
+      });
+    });
+  }
+
+  // Attaches the bearer token, renews the session on a 401 (see authFetch) and unwraps the
+  // { success, data } envelope.
+  function apiFetch(path, opts) {
     opts = opts || {};
     var headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     var token = getToken();
     if (token) headers['Authorization'] = 'Bearer ' + token;
-    return fetch(API_BASE + '/api/v1' + path, Object.assign({}, opts, { headers: headers }))
+    return authFetch(API_BASE + '/api/v1' + path, Object.assign({}, opts, { headers: headers }))
       .then(function (res) {
-        if (res.status === 401 && !_isRetry && getRefreshToken()) {
-          return refresh().then(function () {
-            return apiFetch(path, opts, true);
-          }).catch(function () {
-            clearSession();
-            throw new Error('Session expired');
-          });
-        }
+        if (res.status === 401 && token && !getToken()) throw new Error('Session expired');
         return unwrap(res);
       });
   }
@@ -155,6 +232,7 @@
     logout: logout,
     logoutAllDevices: logoutAllDevices,
     apiFetch: apiFetch,
+    authFetch: authFetch,
     redirectToPortal: redirectToPortal,
     storeSession: storeSession,
     clearSession: clearSession,
