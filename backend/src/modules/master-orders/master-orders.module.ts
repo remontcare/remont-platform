@@ -13,6 +13,7 @@ import * as crypto from 'crypto';
 import { BookingChannel, MasterOrderStatus, OrderStatus, OrderType, PaymentStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, OptionalJwtAuthGuard, Public, CurrentUser, JwtPayload, addressSnapshotFields, writeOtpLog, writeOrderTimeline, resolveCommission, resolveProductFee, resolveProductGstLine, buildTaxRateResolver, PLATFORM_FEE_DEFAULT_RATE, isValidIndiaCoords, applySellerFundedDiscountToProductGst, buildDiscountAllocationData, reserveProductStock, getBundleDiscountPercent, buildServiceTaxResolver, SERVICE_GST_FALLBACK_RATE, resolveBookingMinimumCharge, applyBookingMinimum, resolveCityIdForRules, orderServiceModelFor, priceServiceBookingSnapshot, orderFieldsFromSnapshot, pricingEngineEnabled, type OrderServiceModel } from '../../common';
+import { isReviewOrder } from '../../common/review-account';
 import { CouponsService, CouponsModule } from '../coupons/coupons.module';
 import { MembershipsService, MembershipsModule } from '../memberships/memberships.module';
 import { CitiesService, CitiesModule } from '../cities/cities.module';
@@ -325,6 +326,7 @@ export class MasterOrdersService {
   // ready-for-pickup — see ProductVendorsService.markReadyForPickup(), vendors.module.ts).
   // Best-effort, called from a .catch()-guarded call site — never allowed to fail checkout.
   private async openSellerFulfillmentWindow(orderId: string): Promise<void> {
+    if (await isReviewOrder(this.prisma, orderId)) return; // Play review demo order: no seller
     await this.prisma.order.update({
       where: { id: orderId },
       data: { productFulfillmentStage: 'AWAITING_SELLER', productFulfillmentAt: new Date() },

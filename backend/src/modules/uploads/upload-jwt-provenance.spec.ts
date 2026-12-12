@@ -32,10 +32,17 @@ describe('Upload JWT provenance — JwtAuthGuard can only accept tokens minted b
   });
 
   it('issueTokens() is invoked from exactly two call sites: verifyOtp() and refresh()', () => {
-    // Note: the method's own declaration is `private async issueTokens(` — no `this.`
-    // prefix — so this pattern only ever matches actual call sites, never the definition.
-    const invocations = authSrc.match(/this\.issueTokens\(/g) || [];
-    expect(invocations.length).toBe(2);
+    // The signing body lives in issueTokensWithId() (refresh() needs the new token id for its
+    // 30 s rotation grace); issueTokens() is a thin wrapper over it for verifyOtp().
+    // Declarations have no `this.` prefix, so these patterns only ever match call sites.
+    const wrapperCalls = authSrc.match(/this\.issueTokens\(/g) || [];          // verifyOtp()
+    const signerCalls = authSrc.match(/this\.issueTokensWithId\(/g) || [];    // issueTokens() + refresh()
+    expect(wrapperCalls.length).toBe(1);
+    expect(signerCalls.length).toBe(2);
+    expect(authSrc).toMatch(/private async issueTokensWithId\(/);
+    // Both signer call sites are the wrapper and refresh() (inside its rotation callback).
+    const refreshBody = authSrc.slice(authSrc.indexOf('async refresh(refreshToken: string'), authSrc.indexOf('async logout(refreshToken'));
+    expect((refreshBody.match(/this\.issueTokensWithId\(/g) || []).length).toBe(1);
   });
 
   it('issueTokens() itself is declared private — cannot be called from outside AuthService (e.g. from another module or controller)', () => {

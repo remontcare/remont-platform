@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Delete your Remont India account</title>
+<meta name="description" content="How to delete your Remont India account from the app or the website, what data is deleted, what is kept and for how long." />
+<link rel="canonical" href="https://www.remontindia.com/delete-account" />
+<meta name="robots" content="index, follow" />
+<meta name="theme-color" content="#1A1A1A" />
+<style>
+:root{--ivory:#FDFAF5;--charcoal:#1A1A1A;--sienna:#C4601A;--mist:#E8E3DA;--muted:#6E6860;--ok:#15803D;--err:#B91C1C}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--ivory);color:var(--charcoal);line-height:1.65}
+a{color:var(--sienna)}
+.wrap{max-width:760px;margin:0 auto;padding:0 20px}
+header{background:var(--charcoal);color:#fff;padding:14px 0}
+header a{color:#fff;text-decoration:none;font-weight:700;letter-spacing:.08em}
+main{padding:28px 0 48px}
+h1{font-size:28px;line-height:1.25;margin-bottom:6px}
+h2{font-size:19px;margin:28px 0 10px}
+p,li{font-size:16px}
+ol,ul{padding-left:22px}
+li{margin:6px 0}
+.card{background:#fff;border:1px solid var(--mist);border-radius:12px;padding:18px 18px;margin-top:12px}
+.muted{color:var(--muted);font-size:14px}
+label{display:block;font-weight:600;font-size:15px;margin:14px 0 6px}
+.phone{display:flex;border:1px solid #CFC8BC;border-radius:10px;overflow:hidden;background:#fff}
+.phone span{padding:12px 12px;background:#F3EFE8;font-weight:600;color:var(--charcoal)}
+.phone input,textarea,.otp{border:0;outline:0;font:inherit;font-size:17px;padding:12px;width:100%;background:#fff}
+textarea{border:1px solid #CFC8BC;border-radius:10px;min-height:80px;resize:vertical;font-size:16px}
+.otp{border:1px solid #CFC8BC;border-radius:10px;letter-spacing:.5em;text-align:center;font-size:22px;max-width:240px}
+.phone:focus-within,textarea:focus,.otp:focus{box-shadow:0 0 0 3px rgba(196,96,26,.25)}
+button{margin-top:16px;width:100%;padding:14px;border:0;border-radius:10px;background:var(--sienna);color:#fff;font:inherit;font-weight:700;font-size:16px;cursor:pointer}
+button[disabled]{opacity:.6;cursor:default}
+button.link{background:none;color:var(--sienna);width:auto;padding:6px 0;margin-top:8px;font-weight:600;font-size:15px}
+.msg{margin-top:12px;font-size:15px;padding:10px 12px;border-radius:8px;display:none}
+.msg.err{display:block;background:#FEF2F2;color:var(--err)}
+.msg.ok{display:block;background:#F0FDF4;color:var(--ok)}
+.hidden{display:none}
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:15px}
+th,td{border:1px solid var(--mist);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#F3EFE8}
+footer{border-top:1px solid var(--mist);padding:18px 0 28px}
+</style>
+</head>
+<body>
+<header><div class="wrap"><a href="/">REMONT INDIA</a></div></header>
+<main class="wrap">
+  <h1>Delete your Remont India account</h1>
+  <p class="muted">For the <b>Remont India</b> app (Android, iOS) and www.remontindia.com, by Remont India Pvt. Ltd.</p>
+
+  <h2>Option 1: In the Remont India app</h2>
+  <div class="card">
+    <ol>
+      <li>Open the <b>Remont India</b> app and log in with your mobile number.</li>
+      <li>Tap <b>Account</b> (bottom bar) and then <b>Delete my account</b>.</li>
+      <li>Confirm in the dialog. You are signed out on every device straight away.</li>
+    </ol>
+  </div>
+
+  <h2>Option 2: From this website</h2>
+  <div class="card">
+    <form id="step-phone" novalidate>
+      <label for="phone">Registered mobile number</label>
+      <div class="phone"><span>+91</span><input id="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="10" placeholder="10-digit number" required /></div>
+      <label for="reason">Reason <span class="muted">(optional)</span></label>
+      <textarea id="reason" maxlength="500" placeholder="Tell us why you are leaving (optional)"></textarea>
+      <button id="send-btn" type="submit">Send OTP on WhatsApp</button>
+      <p class="muted" style="margin-top:8px">We send a one-time code to this number on WhatsApp to confirm the account is yours.</p>
+    </form>
+
+    <form id="step-otp" class="hidden" novalidate>
+      <p id="otp-sent"></p>
+      <label for="otp">6-digit OTP</label>
+      <input id="otp" class="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required />
+      <button id="verify-btn" type="submit">Verify and submit deletion request</button>
+      <button id="change-btn" class="link" type="button">Change number</button>
+    </form>
+
+    <div id="done" class="hidden">
+      <p><b>Your deletion request has been received.</b></p>
+      <p id="done-text" style="margin-top:6px"></p>
+    </div>
+    <div id="msg" class="msg" role="status" aria-live="polite"></div>
+  </div>
+
+  <h2>What is deleted</h2>
+  <ul>
+    <li>Your <b>name</b>, <b>mobile number</b> and <b>email</b></li>
+    <li>Your <b>saved addresses</b> and their <b>location</b> (GPS coordinates)</li>
+    <li>Your profile photo, saved cart and notification (push) tokens</li>
+  </ul>
+  <p style="margin-top:8px">You are signed out on every device and cannot log in to the old account again. You may register afresh with the same number later.</p>
+
+  <h2>What is kept, and for how long</h2>
+  <table>
+    <tr><th>Data</th><th>Why it is kept</th><th>How long</th></tr>
+    <tr><td>Orders, invoices, payments and refunds</td><td>GST and accounting law (tax records), and warranty on completed work</td><td>As long as the law requires: GST records are kept for at least 72 months (6 years) after the annual return for that year; warranty records until the warranty ends</td></tr>
+  </table>
+  <p style="margin-top:8px">These records are kept only for those purposes and are no longer linked to your name or contact details.</p>
+
+  <h2>When it happens</h2>
+  <ul>
+    <li>Your request is processed within <b>7 working days</b>.</li>
+    <li>If you have an open booking or money in your Remont wallet, please complete or cancel the booking, or ask us to refund the balance, first.</li>
+    <li>Partner and seller accounts are closed through Remont support.</li>
+  </ul>
+
+  <h2>Contact</h2>
+  <p>Questions about your data or this request: <a href="mailto:remont.care@gmail.com?subject=Delete%20my%20Remont%20India%20account">remont.care@gmail.com</a></p>
+</main>
+<footer><div class="wrap muted">© 2026 Remont India Pvt. Ltd. · <a href="/">Home</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/delete-account">Delete account</a></div></footer>
+<script>
+(function () {
+  var API = (window.location.hostname === 'localhost' ? 'http://localhost:3001' : '') + '/api/v1';
+  var $ = function (id) { return document.getElementById(id); };
+  var phone = '';
+
+  function show(text, kind) { var m = $('msg'); m.textContent = text; m.className = 'msg ' + (kind || 'err'); }
+  function hideMsg() { $('msg').className = 'msg'; }
+  function busy(btn, on, label) { btn.disabled = on; if (label) btn.textContent = label; }
+  function post(path, body, token) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    return fetch(API + path, { method: 'POST', headers: headers, body: JSON.stringify(body) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) {
+            var m = d && d.message; throw new Error(Array.isArray(m) ? m.join(', ') : (m || 'Something went wrong. Please try again.'));
+          }
+          return d && d.data !== undefined ? d.data : d;
+        });
+      });
+  }
+
+  $('phone').addEventListener('input', function () { this.value = this.value.replace(/\D/g, '').slice(0, 10); });
+  $('otp').addEventListener('input', function () { this.value = this.value.replace(/\D/g, '').slice(0, 6); });
+
+  $('step-phone').addEventListener('submit', function (e) {
+    e.preventDefault(); hideMsg();
+    var digits = $('phone').value;
+    if (!/^[6-9]\d{9}$/.test(digits)) { show('Please enter your 10-digit mobile number.'); return; }
+    phone = '+91' + digits;
+    var btn = $('send-btn'); busy(btn, true, 'Sending OTP…');
+    post('/auth/send-otp', { phone: phone, platform: 'WEB' }).then(function () {
+      $('step-phone').classList.add('hidden'); $('step-otp').classList.remove('hidden');
+      $('otp-sent').textContent = 'OTP sent on WhatsApp to +91 ' + digits.slice(0, 2) + 'XXXXXX' + digits.slice(8) + '. It is valid for 5 minutes.';
+      $('otp').focus();
+    }).catch(function (err) { show(err.message); }).then(function () { busy(btn, false, 'Send OTP on WhatsApp'); });
+  });
+
+  $('change-btn').addEventListener('click', function () {
+    hideMsg(); $('step-otp').classList.add('hidden'); $('step-phone').classList.remove('hidden'); $('otp').value = '';
+  });
+
+  // Verify the OTP (no website session is kept: nothing is stored in this browser), then file the
+  // request with that one-time token. Filing it signs the account out on every device.
+  $('step-otp').addEventListener('submit', function (e) {
+    e.preventDefault(); hideMsg();
+    var otp = $('otp').value;
+    if (!/^\d{6}$/.test(otp)) { show('Please enter the 6-digit OTP.'); return; }
+    var btn = $('verify-btn'); busy(btn, true, 'Submitting…');
+    post('/auth/verify-otp', { phone: phone, otp: otp, platform: 'WEB' })
+      .then(function (d) { return post('/users/me/delete-request', { reason: $('reason').value.trim() || undefined }, d.accessToken); })
+      .then(function (r) {
+        $('step-otp').classList.add('hidden'); $('done').classList.remove('hidden');
+        var when = r && r.requestedAt ? new Date(r.requestedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : 'today';
+        $('done-text').textContent = 'Request filed on ' + when + '. You have been signed out on every device. We will process it within 7 working days. For any question write to remont.care@gmail.com.';
+      })
+      .catch(function (err) { show(err.message); busy(btn, false, 'Verify and submit deletion request'); });
+  });
+})();
+</script>
+</body>
+</html>

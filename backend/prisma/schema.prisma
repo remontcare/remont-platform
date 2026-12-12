@@ -178,6 +178,7 @@ enum DeleteTargetType {
   SERVICE_VENDOR
   PRODUCT_VENDOR
   SERVICE
+  CUSTOMER // a customer's own "Delete my account" (see common/account-deletion.ts)
 }
 
 enum DeleteRequestStatus {

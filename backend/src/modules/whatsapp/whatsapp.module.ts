@@ -1,6 +1,7 @@
 import { Module, Injectable, Logger } from '@nestjs/common';
 import { Language, WhatsappMessageType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
+import { isReviewTestPhone } from '../../common/review-account';
 
 // ─── Multilingual templates ───
 const TEMPLATES: Record<string, Record<string, (v: any) => string>> = {
@@ -76,6 +77,7 @@ export class WhatsappService {
    * is masked in WhatsappLog and never written to the server log.
    */
   async sendOtp(phone: string, otp: string) {
+    if (isReviewTestPhone(phone)) return { delivered: false } as any; // Play review demo number
     const lang = await this.getLang(phone);
     const body = this.render('OTP', lang, { otp });
     if (process.env.CRM_OTP_URL && process.env.CRM_OTP_API_KEY) return this.sendOtpViaCrm(phone, otp, body);
@@ -233,6 +235,11 @@ export class WhatsappService {
     meta: { vendorId?: string; orderId?: string; leadId?: string } = {},
     opts: { redact?: string; template?: { id: string; vars: Record<string, string> } } = {},
   ) {
+    // The Play review demo number may belong to a real person: nothing is ever sent to it.
+    if (isReviewTestPhone(toPhone)) {
+      this.logger.log(`Review demo account: ${type} not sent`);
+      return { delivered: false } as any;
+    }
     const storedBody = opts.redact ? body.split(opts.redact).join('****') : body;
     const log = await this.prisma.whatsappLog.create({
       data: { toPhone, messageType: type, messageBody: storedBody, templateUsed: type, status: 'SENT', ...meta },

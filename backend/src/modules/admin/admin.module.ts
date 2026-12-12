@@ -12,6 +12,8 @@ import { IsString, IsPhoneNumber, IsOptional } from 'class-validator';
 import { UserRole, VendorStatus, OrderStatus, DeleteTargetType, SettlementMode, MediaEntityType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, JwtPayload, slugify, logAudit, writeOrderTimeline, resolveCommission, resolveServiceRule, type ServiceRuleTypeValue, priceServiceBooking, resolveProductFee, haversineKm, isValidIndiaCoords, isVendorLocationEligible, boundingBoxForRadius, MAX_DISPATCH_RADIUS_KM, normalizeSkillKey, NOT_FROZEN_MEMBER_FILTER, resolveBillingTransactionType, ARRIVAL_RESET_DATA, releaseUnpaidOrderWallet, releaseProductStock, vendorAllowedForOrder, priceServiceBookingSnapshot, orderFieldsFromSnapshot, resolveServicePricingParams, computeServicePricing, resolveBookingMinimumCharge, applyBookingMinimum, pricingEngineEnabled, PRICING_ENGINE_SETTING, EXTRA_WORK_ITEM_PUBLIC_SELECT } from '../../common';
+import { isReviewOrder } from '../../common/review-account';
+import { anonymizeCustomer } from '../../common/account-deletion';
 import { ProductLedgerService, ProductLedgerModule } from '../product-ledger/product-ledger.module';
 import { parseAiJson } from '../ai-agent/openai-client';
 import { AiBudgetRefusedError, AiLimitsModule, AiLimitsService, completeWithinBudget } from '../ai-agent/ai-limits';
@@ -977,6 +979,9 @@ export class AdminService {
       throw new BadRequestException('This order is not confirmed — the online payment was not completed. A partner can be assigned only after payment.');
     }
     if (lifecycle?.status === 'CANCELLED') throw new BadRequestException('This order is cancelled.');
+    if (await isReviewOrder(this.prisma, orderId)) {
+      throw new BadRequestException('This is a Google Play review demo order. It is never assigned to a partner.');
+    }
     if (!existing.serviceId) {
       throw new BadRequestException('This order has no service — a Service Partner cannot be assigned to a product-only order.');
     }
@@ -1615,6 +1620,11 @@ export class AdminService {
   // ─── Delete Requests — regular admins request, SUPER_ADMIN approves ──────
 
   private async resolveDeleteTargetLabel(targetType: DeleteTargetType, targetId: string): Promise<string> {
+    if (targetType === DeleteTargetType.CUSTOMER) {
+      const u = await this.prisma.user.findUnique({ where: { id: targetId }, select: { name: true, phone: true, role: true } });
+      if (!u || u.role !== 'CUSTOMER') throw new NotFoundException('Customer not found');
+      return `${u.name} (${u.phone})`;
+    }
     if (targetType === DeleteTargetType.SERVICE_VENDOR) {
       const v = await this.prisma.serviceVendor.findUnique({ where: { id: targetId } });
       if (!v) throw new NotFoundException('Partner not found');
@@ -1631,6 +1641,8 @@ export class AdminService {
   }
 
   private async hardDeleteTarget(targetType: DeleteTargetType, targetId: string) {
+    // A customer's own "Delete my account": erase personal data, keep orders/invoices (GST records).
+    if (targetType === DeleteTargetType.CUSTOMER) return anonymizeCustomer(this.prisma, targetId);
     if (targetType === DeleteTargetType.SERVICE_VENDOR) return this.deleteServiceVendorDirect(targetId);
     if (targetType === DeleteTargetType.PRODUCT_VENDOR) return this.deleteProductVendorDirect(targetId);
     return this.deleteService(targetId);

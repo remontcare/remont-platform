@@ -10,6 +10,7 @@ import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, JwtPayload, releaseProductStock, isVendorLocationEligible, normalizeSkillKey, writeOrderTimeline, VENDOR_DISPATCHABLE_FULFILLMENT_TYPES, EXTRA_WORK_ITEM_PUBLIC_SELECT, haversineKm, isValidIndiaCoords, LOCATION_STALE_AFTER_MS, isScheduledForLater, loadScheduledDispatchConfig, scheduledReleaseAt, ROUTING_DECISION_SCHEDULED, partnerOfferView, ARRIVAL_RESET_DATA, vendorAllowedForOrder } from '../../common';
+import { excludeReviewOrders } from '../../common/review-account';
 import { partnerCodeOf } from '../../common/order-view';
 
 // Columns an unclaimed job offer is read with (eligibility + partnerOfferView) — see
@@ -457,6 +458,7 @@ export class ServiceVendorsService {
         status: OrderStatus.CONFIRMED,
         dispatchAttempts: { gte: 1 },
         service: { fulfillmentType: { in: VENDOR_DISPATCHABLE_FULFILLMENT_TYPES } },
+        ...excludeReviewOrders(),
       },
       // Only what eligibility + partnerOfferView() need — never the whole Order row.
       // Coordinates are read for eligibility/distance only and are not returned.
@@ -495,6 +497,7 @@ export class ServiceVendorsService {
         routingDecision: ROUTING_DECISION_SCHEDULED,
         slotStart: { gt: new Date() },
         service: { fulfillmentType: { in: VENDOR_DISPATCHABLE_FULFILLMENT_TYPES } },
+        ...excludeReviewOrders(),
       },
       select: OFFER_ORDER_SELECT,
       orderBy: { slotStart: 'asc' },
@@ -557,7 +560,7 @@ export class ServiceVendorsService {
     // same transaction so a vendor is never charged for a claim that didn't actually win.
     await this.prisma.$transaction(async (tx) => {
       const claimed = await tx.order.updateMany({
-        where: { id: orderId, vendorId: null, status: OrderStatus.CONFIRMED },
+        where: { id: orderId, vendorId: null, status: OrderStatus.CONFIRMED, ...excludeReviewOrders() },
         data: { vendorId: v.id, status: 'VENDOR_ASSIGNED' },
       });
       if (claimed.count !== 1) {
@@ -722,7 +725,7 @@ export class ProductVendorsService {
   // Server-side ownership check — never trust a bare orderId from the client alone, mirrors
   // myOrders()'s own product.vendorId scoping.
   private async assertOwnsOrder(vendorId: string, orderId: string) {
-    const item = await this.prisma.orderItem.findFirst({ where: { orderId, product: { vendorId } } });
+    const item = await this.prisma.orderItem.findFirst({ where: { orderId, product: { vendorId }, order: excludeReviewOrders() } });
     if (!item) throw new ForbiddenException('This order does not contain any of your products');
   }
 
@@ -900,7 +903,8 @@ export class ProductVendorsService {
     if (!v) throw new NotFoundException();
 
     const items = await this.prisma.orderItem.findMany({
-      where: { product: { vendorId: v.id } },
+      // Play review demo orders are never shown to a seller.
+      where: { product: { vendorId: v.id }, order: excludeReviewOrders() },
       include: {
         product: { select: { name: true, images: true } },
         order: {

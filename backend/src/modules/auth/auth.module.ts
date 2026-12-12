@@ -14,6 +14,7 @@ import { UserRole, Language, Platform, AuthAction } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, Public, CurrentUser, JwtPayload, generateOtp } from '../../common';
 import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
+import { reviewTestConfig, isReviewTestPhone, REVIEW_TEST_NAME, REVIEW_DEMO_ADDRESS } from '../../common/review-account';
 import {
   cookieNameFor, readRefreshCookie, setRefreshCookie, clearRefreshCookie, jwtExpiry, REFRESH_COOKIE,
 } from './refresh-cookie';
@@ -110,17 +111,20 @@ export class AuthService {
       }
     }
 
-    const otp = generateOtp();
+    // Google Play review login (common/review-account.ts): that one number gets the configured
+    // code and nothing is sent; every other number gets a fresh random OTP on WhatsApp as before.
+    const review = isReviewTestPhone(dto.phone) ? reviewTestConfig() : null;
+    const otp = review ? review.otp : generateOtp();
     const now = new Date();
     const otpExpiresAt = new Date(now.getTime() + OTP_TTL_SECONDS * 1000);
-    const requestedRole = dto.role && SELF_SIGNUP_ROLES.includes(dto.role) ? dto.role : undefined;
+    const requestedRole = !review && dto.role && SELF_SIGNUP_ROLES.includes(dto.role) ? dto.role : undefined;
 
     const user = await this.prisma.user.upsert({
       where: { phone: dto.phone },
       update: { otpCode: otp, otpExpiresAt, otpAttempts: 0, otpLastSentAt: now },
       create: {
         phone: dto.phone,
-        name: 'New User',
+        name: review ? REVIEW_TEST_NAME : 'New User',
         role: requestedRole || UserRole.CUSTOMER,
         otpCode: otp,
         otpExpiresAt,
@@ -130,10 +134,14 @@ export class AuthService {
       },
     });
 
-    try {
-      await this.whatsapp.sendOtp(dto.phone, otp);
-    } catch (e) {
-      this.logger.warn(`OTP send failed for ${dto.phone}: ${e.message}`);
+    if (review) {
+      await this.ensureReviewAccount(user.id, user.name);
+    } else {
+      try {
+        await this.whatsapp.sendOtp(dto.phone, otp);
+      } catch (e) {
+        this.logger.warn(`OTP send failed for ${dto.phone}: ${e.message}`);
+      }
     }
 
     if (process.env.NODE_ENV !== 'production') {
@@ -203,7 +211,9 @@ export class AuthService {
     // (e.g. someone who browsed as a customer earlier and is now completing vendor registration).
     // Never touches ADMIN/SUPER_ADMIN accounts or downgrades an existing vendor.
     const ELEVATABLE_ROLES: UserRole[] = [UserRole.SERVICE_VENDOR, UserRole.PRODUCT_VENDOR];
+    // The Play review demo account always stays a customer (it must never receive real jobs).
     const roleUpgrade = dto.role && user.role === UserRole.CUSTOMER && ELEVATABLE_ROLES.includes(dto.role)
+      && !isReviewTestPhone(user.phone)
       ? dto.role : undefined;
 
     const updated = await this.prisma.user.update({
@@ -237,6 +247,15 @@ export class AuthService {
       },
       ...tokens,
     };
+  }
+
+  /** The review demo account: named "Google Reviewer", with one demo address in Bhopal. */
+  private async ensureReviewAccount(userId: string, name: string) {
+    if (!name || name === 'New User') {
+      await this.prisma.user.update({ where: { id: userId }, data: { name: REVIEW_TEST_NAME } });
+    }
+    const hasAddress = await this.prisma.address.count({ where: { userId } });
+    if (!hasAddress) await this.prisma.address.create({ data: { userId, ...REVIEW_DEMO_ADDRESS } });
   }
 
   async refresh(refreshToken: string, req: Request) {

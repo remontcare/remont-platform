@@ -15,6 +15,7 @@ import * as crypto from 'crypto';
 
 import { PrismaService } from '../../prisma/prisma.module';
 import { JwtAuthGuard, CurrentUser, JwtPayload, haversineKm, isValidIndiaCoords, LOCATION_STALE_AFTER_MS, MAX_DISPATCH_RADIUS_KM, boundingBoxForRadius, normalizeSkillKey, writeOrderTimeline, addressSnapshotFields, writeOtpLog, OTP_REGEN_COOLDOWN_SECONDS, resolveCommission, priceServiceBooking, buildServiceTaxResolver, SERVICE_GST_FALLBACK_RATE, recordPartnerArrival, resolveCityIdForRules, resolveProductFee, resolveProductGstLine, buildTaxRateResolver, PLATFORM_FEE_DEFAULT_RATE, VENDOR_DISPATCHABLE_FULFILLMENT_TYPES, NOT_FROZEN_MEMBER_FILTER, applySellerFundedDiscountToProductGst, buildDiscountAllocationData, reserveProductStock, releaseUnpaidOrderWallet, releaseProductStock, logAudit, recalculateServiceOrder, isValidGstinFormat, priceServiceBookingSnapshot, orderFieldsFromSnapshot, vendorAllowedForOrder, EXTRA_WORK_ITEM_PUBLIC_SELECT, isScheduledForLater, loadScheduledDispatchConfig, scheduledReleaseAt, ROUTING_DECISION_SCHEDULED } from '../../common';
+import { isReviewOrder, isReviewTestPhone, excludeReviewOrders, REVIEW_TEST_ROUTING } from '../../common/review-account';
 import { CouponsService, CouponsModule } from '../coupons/coupons.module';
 import { MembershipsService, MembershipsModule } from '../memberships/memberships.module';
 import { WhatsappService, WhatsappModule } from '../whatsapp/whatsapp.module';
@@ -149,6 +150,8 @@ export class DispatchService {
       include: { address: true, service: { include: { category: true } } },
     });
     if (!order?.address || !order.service) return [];
+    // Play review demo orders are never offered to a partner (common/review-account.ts).
+    if (await isReviewOrder(this.prisma, orderId)) return [];
     // A partner is never offered an unpaid (or cancelled) order, whichever path asks.
     if (order.status === OrderStatus.PENDING_PAYMENT || order.status === OrderStatus.CANCELLED) return [];
 
@@ -317,6 +320,7 @@ export class DispatchRetryService {
         ],
         // Scheduled jobs join this queue only once their release window is near.
         AND: [{ OR: [{ slotStart: null }, { slotStart: { lte: horizon } }] }],
+        ...excludeReviewOrders(),
       },
       select: { id: true, orderNumber: true, slotStart: true, routingDecision: true },
       take: 100,
@@ -362,6 +366,12 @@ export class RoutingService {
       include: { service: true, address: true, customer: { select: { name: true, phone: true } } },
     });
     if (!order || !order.service) return; // product-only child orders have nothing to route
+    // Play review demo order: marked for the admin list, never routed to anyone.
+    if (isReviewTestPhone(order.customer?.phone)) {
+      await this.prisma.order.update({ where: { id: orderId }, data: { routingDecision: REVIEW_TEST_ROUTING } });
+      this.logger.log(`${order.orderNumber}: Play review demo order, not routed`);
+      return;
+    }
     // Never route an order that is not confirmed (unpaid online, or cancelled) — whoever calls this.
     if (order.status === OrderStatus.PENDING_PAYMENT || order.status === OrderStatus.CANCELLED) {
       this.logger.warn(`Routing refused for ${order.orderNumber}: order is ${order.status}`);

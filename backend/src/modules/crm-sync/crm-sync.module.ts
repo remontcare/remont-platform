@@ -1,5 +1,6 @@
 import { Injectable, Logger, Module } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.module';
+import { isReviewTestPhone } from '../../common/review-account';
 import { partnerCodeOf } from '../../common/order-view';
 
 /**
@@ -255,7 +256,10 @@ export class CrmOrderSyncService {
     const all = [
       ...mos.map((mo: any) => this.masterPayload(mo, 'order.updated')),
       ...lone.map((o: any) => this.standalonePayload(o)),
-    ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    ]
+      // Play review demo orders are not business: the CRM never sees them.
+      .filter((p) => !isReviewTestPhone(p.customerPhone))
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
     const orders = all.slice(0, take);
     // Upper bound of what this call has seen completely.
     const bounds: string[] = [];
@@ -274,7 +278,7 @@ export class CrmOrderSyncService {
     const key = (process.env.AI_CATALOG_API_KEY || '').trim();
     if (!url || key.length < 32) return;
     const payload = await this.buildPayload(masterOrderId, event, crmRef);
-    if (!payload) return;
+    if (!payload || isReviewTestPhone(payload.customerPhone)) return;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-ai-catalog-key': key },
